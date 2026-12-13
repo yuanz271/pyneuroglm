@@ -76,7 +76,14 @@ def make_smooth_temporal_basis(
     Raises
     ------
     ValueError
-        If the shape is not recognized.
+        If `shape` is not recognized, or if ``shape == 'boxcar'`` and
+        ``n_bases > n_bins``.
+
+    Notes
+    -----
+    Following MATLAB neuroGLM conventions, `basis.tr` stores 0-indexed bin
+    coordinates ``0, 1, ..., n_bins - 1`` while `basis.centers` stores center
+    locations on the 1-indexed lattice ``1, ..., n_bins``.
     """
 
     def rcos(x, period):
@@ -108,6 +115,10 @@ def make_smooth_temporal_basis(
         bcenters = 2 * dbcenter + dbcenter * np.arange(n_bases)
         BBstm = rcos(ttb - bcenters[None, :], width)
     elif shape == "boxcar":
+        if n_bases > n_bins:
+            raise ValueError(
+                f"n_bases ({n_bases}) cannot exceed n_bins ({n_bins}) for boxcar basis."
+            )
         width = n_bins / n_bases
         BBstm = np.zeros_like(ttb)
         bcenters = width * np.arange(1, n_bases + 1) - width / 2
@@ -186,7 +197,9 @@ def conv_basis(x: ArrayLike, basis: Basis, offset: int = 0) -> NDArray:
     basis : Basis
         Basis object containing the basis matrix to convolve with.
     offset : int, default=0
-        Number of bins to offset the convolution. Positive for causal, negative for anti-causal, zero for centered.
+        Number of bins to shift the convolution. Positive values add causal
+        delay (lag >= offset), zero gives lag-0 causal convolution, and
+        negative values shift anti-causally into the future.
 
     Returns
     -------
@@ -343,10 +356,15 @@ def make_nonlinear_raised_cos(n_bases, binsize_in_ms, end_points_in_ms, nl_offse
     Raises
     ------
     ValueError
-        If nl_offset_in_ms is not greater than 0.
+        If `nl_offset_in_ms <= 0`, `binsize_in_ms <= 0`, `n_bases < 2`, or
+        `end_points_in_ms[1] <= end_points_in_ms[0]`.
     """
     if nl_offset_in_ms <= 0:
         raise ValueError("nl_offset must be greater than 0")
+    if binsize_in_ms <= 0:
+        raise ValueError("binsize_in_ms must be greater than 0")
+    if n_bases < 2:
+        raise ValueError(f"n_bases must be at least 2, got {n_bases}")
 
     # Nonlinearity and its inverse
     def nlin(x):
@@ -382,7 +400,12 @@ def make_nonlinear_raised_cos(n_bases, binsize_in_ms, end_points_in_ms, nl_offse
         return np.exp(y) - 1e-20
 
     # Map end points through log-stretch
-    end_points_in_ms = np.asarray(end_points_in_ms)
+    end_points_in_ms = np.asarray(end_points_in_ms, dtype=float)
+    if end_points_in_ms.shape != (2,) or end_points_in_ms[1] <= end_points_in_ms[0]:
+        raise ValueError(
+            "end_points_in_ms must be a 2-element sequence with "
+            "end_points_in_ms[1] > end_points_in_ms[0]"
+        )
     y_range = nlin(end_points_in_ms + nl_offset_in_ms)
 
     # Spacing in the transformed domain
@@ -391,18 +414,19 @@ def make_nonlinear_raised_cos(n_bases, binsize_in_ms, end_points_in_ms, nl_offse
     # Centers in transformed space
     ctrs = np.linspace(y_range[0], y_range[1], n_bases, endpoint=True)
 
-    # Maximum time before mapping back
+    # Maximum time before mapping back (in ms)
     mxt = invnl(y_range[1] + 2 * db) - nl_offset_in_ms
 
-    # Time lattice in units of bins
-    min_time_interval = 1.0
-    iht = np.arange(0, mxt + min_time_interval, binsize_in_ms) / binsize_in_ms
+    # Time lattice in bins (matching MATLAB 0:dt:mxt) and in milliseconds
+    n_steps = int(np.floor(mxt / binsize_in_ms)) + 1
+    iht = np.arange(n_steps, dtype=float)
+    iht_ms = iht * binsize_in_ms
 
-    # Compute basis matrix: shape (len(tr), n_bases)
-    phi = nlin(iht + nl_offset_in_ms)  # column vector 281, 1, ctrs is row vector 1, 10
+    # Compute basis matrix in millisecond domain: shape (len(tr), n_bases)
+    phi = nlin(iht_ms + nl_offset_in_ms)
     ihbasis = raised_cos(phi[:, None], ctrs[None, :], db)
-    # Map centers back to original time axis
-    ihctrs = invnl(ctrs)
+    # Map centers back to original time axis (in ms)
+    ihctrs = invnl(ctrs) - nl_offset_in_ms
 
     basis = Basis(
         name=make_nonlinear_raised_cos.__name__,

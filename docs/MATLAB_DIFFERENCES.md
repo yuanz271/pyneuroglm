@@ -90,17 +90,21 @@ defensive hardening. In normal usage negative indices cannot occur because
 
 ## 3. Supported Priors
 
-### Ridge Prior Intercept Handling
+### Ridge Prior Intercept Handling & Normalization
 
 | Aspect | MATLAB neuroGLM | pyneuroglm |
 |--------|-----------------|------------|
 | `ridge` / `ridge_Cinv` | `speye(nx) * rho` (penalizes all weights) | `intercept_prepended` option to zero out intercept penalty |
+| `gaussian_zero_mean_inv` | Unnormalized quadratic term (`0.5 * w' * Cinv * w`) | Includes `+\tfrac{1}{2}\log\|C^{-1}\|_+` by default (`include_logdet=True`) for Empirical Bayes |
 
 MATLAB `+gpriors/ridge.m` returns `speye(nx) * rho` with no special
-intercept handling -- the intercept is regularized like any other weight.
-pyneuroglm's `ridge_Cinv` adds an `intercept_prepended` parameter that
-zeros out `d[0]` to leave the intercept unpenalized, which is standard
-practice in regularized regression.
+intercept handling -- the intercept is regularized like any other weight -- and
+omits the prior log-determinant since MATLAB uses cross-validation rather than
+Laplace evidence for hyperparameter selection. pyneuroglm's `ridge_Cinv` adds an
+`intercept_prepended` parameter that zeros out `d[0]` to leave the intercept
+unpenalized, and `gaussian_zero_mean_inv` includes the pseudo-log-determinant
+`+\tfrac{1}{2}\log|C^{-1}|_+` by default (pass `include_logdet=False` for raw
+quadratic parity with MATLAB).
 
 ### Implemented
 

@@ -3,41 +3,17 @@
 # https://github.com/scikit-learn/scikit-learn/blob/main/sklearn/linear_model/_linear_loss.py#L207
 # L2 penalty term l2_reg_strength/2 *||w||_2^2.
 
+import warnings
+
 import numpy as np
 from sklearn.base import BaseEstimator, RegressorMixin
 from sklearn.utils.validation import check_X_y, check_array, check_is_fitted
 
 from .empirical_bayes import log_evidence
 from .likelihood import poisson as poisson_loglik
+from .nonlinearity import exp as _poisson_link_fun
 from .posterior import get_posterior_weights, initialize_zero, initialize_lstsq
 from .prior import gaussian_zero_mean_inv, ridge_Cinv
-
-
-def _poisson_link_fun(eta):
-    """
-    Exponential (Poisson inverse link) with derivatives.
-
-    Computes the exponential function and its first and second derivatives
-    for use as the inverse link function in Poisson regression.
-
-    Parameters
-    ----------
-    eta : array-like
-        Linear predictor values.
-
-    Returns
-    -------
-    lam : array-like
-        Exponential of eta (lambda parameter).
-    dlam : array-like
-        First derivative of lambda with respect to eta.
-    ddlam : array-like
-        Second derivative of lambda with respect to eta.
-    """
-    lam = np.exp(eta)
-    dlam = lam
-    ddlam = lam
-    return lam, dlam, ddlam
 
 
 def make_loglikelihood(X, y):
@@ -79,30 +55,38 @@ def make_loglikelihood(X, y):
 
 
 def log_evidence_scorer(estimator, X, y):
-    """
-    Scikit-learn scorer using empirical Bayes log_evidence.
+    r"""
+    Compute the Empirical Bayes Laplace log-evidence for a fitted estimator.
 
     Parameters
     ----------
     estimator : BayesianGLMRegressor
-        Fitted estimator with coef_ and optionally intercept_ attributes.
+        Fitted estimator with `coef_`, `alpha`, and optionally `intercept_`
+        attributes.
     X : array-like of shape (n_samples, n_features)
-        Test samples.
+        Training feature matrix used to fit `estimator`.
     y : array-like of shape (n_samples,)
-        True target values.
+        Training target values used to fit `estimator`.
 
     Returns
     -------
     float
-        Log evidence score (higher is better).
+        Laplace log-evidence score (higher is better).
 
     Notes
     -----
-    Only supports BayesianGLMRegressor and similar estimators with
-    coef_, alpha, and optionally intercept_ attributes.
+    Only supports `BayesianGLMRegressor` and similar estimators with `coef_`,
+    `alpha`, and `fit_intercept` attributes.
+
+    Because the Laplace approximation assumes the weights are at the MAP
+    stationary point (:math:`\nabla L(\hat{w}) + \nabla P(\hat{w}) = 0`),
+    `X` and `y` must be the **training** data used to fit `estimator`, not a
+    held-out test fold. For cross-validation or held-out scoring, use
+    ``estimator.score(X_test, y_test)`` instead.
     """
     # Validate estimator is fitted and extract MAP weights, prior, intercept
     check_is_fitted(estimator, attributes=["coef_"])
+    X, y = check_X_y(X, y, accept_sparse=False, y_numeric=True)
 
     w = np.asarray(estimator.coef_).ravel()
     X_ = X
@@ -126,7 +110,7 @@ def log_evidence_scorer(estimator, X, y):
         logprior=gaussian_zero_mean_inv,
         lpargs=(),
     )
-    return log_ev
+    return float(log_ev)
 
 
 class BayesianGLMRegressor(RegressorMixin, BaseEstimator):
@@ -158,14 +142,19 @@ class BayesianGLMRegressor(RegressorMixin, BaseEstimator):
     coef_ : ndarray of shape (n_features,)
         Fitted coefficients (excluding intercept if fit_intercept=True).
     intercept_ : float
-        Fitted intercept term (only if fit_intercept=True).
+        Fitted intercept term (set to ``0.0`` when ``fit_intercept=False``).
     coef_std_ : ndarray of shape (n_features,)
         Posterior standard deviations of the fitted coefficients.
     intercept_std_ : float
-        Posterior standard deviation of the intercept (only if fit_intercept=True).
+        Posterior standard deviation of the intercept (set to ``0.0`` when
+        ``fit_intercept=False``).
     hessian_inv_ : ndarray of shape (n_features, n_features) or (n_features + 1, n_features + 1)
         Full inverse Hessian at the MAP estimate (includes intercept dimension
         when fit_intercept=True).
+    log_evidence_ : float
+        Laplace approximation to the training-data log marginal likelihood
+        (log evidence) evaluated at the MAP estimate, or ``nan`` if the
+        negative posterior Hessian is not positive definite.
     n_features_in_ : int
         Number of features seen during fit.
 
@@ -210,6 +199,8 @@ class BayesianGLMRegressor(RegressorMixin, BaseEstimator):
         ValueError
             If an unsupported distribution or initialization method is supplied.
         """
+        if alpha < 0:
+            raise ValueError(f"alpha must be non-negative, got {alpha}.")
         if dist not in ["poisson"]:
             raise ValueError(
                 f"Unsupported distribution: {dist}. Supported distributions: ['poisson']"
@@ -248,7 +239,11 @@ class BayesianGLMRegressor(RegressorMixin, BaseEstimator):
             If the initialization method is unknown or if input validation fails.
         """
         # Validate input
+        if self.alpha < 0:
+            raise ValueError(f"alpha must be non-negative, got {self.alpha}.")
         X, y = check_X_y(X, y, accept_sparse=False, y_numeric=True)
+        if self.dist == "poisson" and np.any(y < 0):
+            raise ValueError("Target values y must be non-negative for Poisson distribution.")
         self.n_features_in_ = X.shape[1]
 
         # Prepare design matrix
@@ -268,13 +263,15 @@ class BayesianGLMRegressor(RegressorMixin, BaseEstimator):
         else:
             raise ValueError(f"Unknown initialization method: {self.initialize}")
 
-        # Prepare initialization kwargs
-        init_kwargs = self.init_kwargs if self.init_kwargs is not None else {}
+        # Prepare initialization kwargs without mutating self.init_kwargs
+        init_kwargs = dict(self.init_kwargs) if self.init_kwargs is not None else {}
 
-        # For zero initialization with Poisson, the intercept should be
-        # log(mean(y)) so that exp(w0) = mean(y) at the starting point.
-        if self.initialize == "zero" and self.dist == "poisson":
-            init_kwargs.setdefault("nlin", np.log)
+        # For zero initialization, align bias handling with fit_intercept and use
+        # log(mean(y)) for Poisson so that exp(w0) = mean(y) at the starting point.
+        if self.initialize == "zero":
+            init_kwargs.setdefault("bias", self.fit_intercept)
+            if self.dist == "poisson":
+                init_kwargs.setdefault("nlin", np.log)
 
         # Fit the model using get_posterior_weights
         w, sd, invH = get_posterior_weights(
@@ -294,6 +291,22 @@ class BayesianGLMRegressor(RegressorMixin, BaseEstimator):
             self.coef_std_ = sd
 
         self.hessian_inv_ = invH
+
+        # Compute training-data Laplace log-evidence at the MAP estimate
+        try:
+            self.log_evidence_ = float(
+                log_evidence(
+                    param=w,
+                    hyperparam=Cinv,
+                    loglik=make_loglikelihood(X_, y),
+                    llargs=(),
+                    logprior=gaussian_zero_mean_inv,
+                    lpargs=(),
+                )
+            )
+        except ValueError as e:
+            warnings.warn(f"Log evidence computation failed: {e}")
+            self.log_evidence_ = float("nan")
 
         return self
 
@@ -341,58 +354,87 @@ class BayesianGLMRegressor(RegressorMixin, BaseEstimator):
 
         return y_pred
 
-    def score(self, X, y, sample_weight=None):
+    def log_evidence(self, X, y):
         """
-        Return the log evidence score of the prediction.
-
-        The log evidence provides a principled way to evaluate model
-        quality that balances fit and complexity.
+        Compute the Laplace log-evidence on the training data.
 
         Parameters
         ----------
         X : array-like of shape (n_samples, n_features)
-            Test samples.
+            Training feature matrix used to fit this estimator.
         y : array-like of shape (n_samples,)
-            True target values for X.
+            Training target values used to fit this estimator.
+
+        Returns
+        -------
+        float
+            Laplace log-evidence (higher is better).
+
+        Notes
+        -----
+        This must be evaluated on the **training** data at which the MAP weights
+        were fitted. The value computed during ``fit`` is also available as
+        ``self.log_evidence_``.
+        """
+        return log_evidence_scorer(self, X, y)
+
+    def score(self, X, y, sample_weight=None):
+        r"""
+        Return the predictive Poisson log-likelihood on `(X, y)`.
+
+        Computes :math:`\sum_i (y_i \eta_i - e^{\eta_i})` (up to the
+        model-independent constant :math:`-\sum_i \log(y_i!)`), which is valid
+        for held-out evaluation and cross-validation (e.g., ``GridSearchCV``).
+
+        Parameters
+        ----------
+        X : array-like of shape (n_samples, n_features)
+            Evaluation samples.
+        y : array-like of shape (n_samples,)
+            True non-negative count values for `X`.
         sample_weight : array-like of shape (n_samples,), default=None
             Sample weights. Not currently implemented.
 
         Returns
         -------
         score : float
-            Log evidence score. Higher values indicate better model quality.
-            Falls back to log-likelihood if evidence computation fails.
+            Predictive Poisson log-likelihood (higher is better).
 
         Raises
         ------
         NotImplementedError
-            If sample_weight is provided (not currently supported).
+            If `sample_weight` is provided or `dist` is unsupported.
+        ValueError
+            If `X` has a mismatched feature count or `y` contains negative values.
 
         Notes
         -----
-        The log evidence integrates over parameter uncertainty and provides
-        automatic complexity penalization. If computation fails due to
-        numerical issues, falls back to log-likelihood scoring.
+        For Empirical Bayes hyperparameter selection via Laplace marginal
+        likelihood on training data, use ``self.log_evidence_`` or
+        ``self.log_evidence(X_train, y_train)``.
         """
         if sample_weight is not None:
             raise NotImplementedError("Sample weights not supported")
 
-        try:
-            return log_evidence_scorer(self, X, y)
-        except ValueError as e:
-            if "positive definite" in str(e):
-                # Return a fallback score based on likelihood only
-                import warnings
+        check_is_fitted(self)
+        X, y = check_X_y(X, y, accept_sparse=False, y_numeric=True)
 
-                warnings.warn(
-                    f"Log evidence computation failed ({e}). Using likelihood-based fallback score."
-                )
+        if X.shape[1] != self.n_features_in_:
+            raise ValueError(
+                f"X has {X.shape[1]} features, but this regressor "
+                f"was fitted with {self.n_features_in_} features."
+            )
 
-                # Compute log-likelihood as fallback
-                y_pred = self.predict(X)
-                # For Poisson: log P(y|lambda) = y*log(lambda) - lambda - log(y!)
-                # We'll ignore the factorial term since it's constant for scoring
-                log_lik = np.sum(y * np.log(y_pred + 1e-10) - y_pred)
-                return log_lik
-            else:
-                raise
+        if self.dist != "poisson":
+            raise NotImplementedError(f"Scoring for distribution '{self.dist}' not implemented")
+
+        if np.any(y < 0):
+            raise ValueError("Target values y must be non-negative for Poisson distribution.")
+
+        eta = X @ self.coef_
+        if self.fit_intercept:
+            eta = eta + self.intercept_
+
+        with np.errstate(over="ignore"):
+            lam = np.exp(eta)
+        return float(np.dot(y, eta) - np.sum(lam))

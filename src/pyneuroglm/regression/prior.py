@@ -34,7 +34,7 @@ def ridge_Cinv(rho, nx, intercept_prepended=False):
     Parameters
     ----------
     rho : float
-        Regularization parameter.
+        Non-negative regularization parameter.
     nx : int
         Number of weights.
     intercept_prepended : bool, optional
@@ -44,40 +44,86 @@ def ridge_Cinv(rho, nx, intercept_prepended=False):
     -------
     numpy.ndarray
         Diagonal matrix of shape (nx, nx).
+
+    Raises
+    ------
+    ValueError
+        If `rho` is negative.
     """
+    if rho < 0:
+        raise ValueError(f"Regularization parameter rho must be non-negative, got {rho}.")
+
     d = np.ones(nx)
-    if intercept_prepended:
+    if intercept_prepended and nx > 0:
         d[0] = 0
 
     return np.diag(d * rho)
 
 
-def gaussian_zero_mean_inv(w, Cinv):
-    """
-    Evaluate the log Gaussian prior with mean zero and inverse covariance.
+def gaussian_zero_mean_inv(w, Cinv, include_logdet=True):
+    r"""
+    Evaluate the zero-mean Gaussian log-prior, gradient, and Hessian.
+
+    Computes
+
+    .. math::
+
+        P(w) = -\tfrac{1}{2} w^\top C^{-1} w + \tfrac{1}{2} \log |C^{-1}|_+
+
+    up to the hyperparameter-independent constant :math:`-\tfrac{k}{2}\log(2\pi)`,
+    where :math:`|C^{-1}|_+` is the pseudo-determinant over the strictly positive
+    eigenvalues of :math:`C^{-1}`. Using the pseudo-determinant handles partially
+    improper priors such as an unpenalized intercept (``Cinv[0, 0] == 0``).
 
     Parameters
     ----------
-    w : array-like of shape (n,) or (n+1,)
-        Parameter vector (last element can be DC/intercept).
+    w : array-like of shape (m,)
+        Parameter vector. If an intercept is included, it is expected at index 0
+        with ``Cinv[0, 0] == 0`` when unpenalized.
     Cinv : array-like of shape (m, m)
-        Gaussian inverse covariance matrix.
+        Symmetric positive semidefinite Gaussian precision (inverse covariance)
+        matrix.
+    include_logdet : bool, default=True
+        If True, include the :math:`+\tfrac{1}{2} \log |C^{-1}|_+` normalizing
+        term required for Empirical Bayes / hyperparameter comparison. Set to
+        False to evaluate only the quadratic penalty :math:`-\tfrac{1}{2} w^\top C^{-1} w`.
 
     Returns
     -------
-    p : float
-        log-prior.
-    dp : numpy.ndarray
-        Gradient of the log-prior.
-    ddp : numpy.ndarray
-        Hessian (inverse covariance matrix).
+    P : float
+        Log-prior (up to :math:`-\tfrac{k}{2}\log(2\pi)`).
+    dP : numpy.ndarray of shape (m,)
+        Gradient of the log-prior (:math:`-C^{-1} w`).
+    ddP : numpy.ndarray of shape (m, m)
+        Hessian of the log-prior (:math:`-C^{-1}`).
+
+    Raises
+    ------
+    ValueError
+        If `Cinv` is not square, does not match `len(w)`, or has negative
+        eigenvalues when ``include_logdet=True``.
     """
-    # check intercept
-    assert (
-        len(w) == Cinv.shape[0]
-    ), "Unmatched size of weights and covariance. Exclude the intercept if it is in the weights vector."
-    # log p(w) = -0.5*log|S| - 0.5*w' Sinv w
+    w = np.asarray(w, dtype=float)
+    Cinv = np.asarray(Cinv, dtype=float)
+    if Cinv.ndim != 2 or Cinv.shape[0] != Cinv.shape[1] or len(w) != Cinv.shape[0]:
+        raise ValueError(
+            "Unmatched size of weights and precision matrix: "
+            f"len(w)={len(w)}, Cinv.shape={Cinv.shape}."
+        )
+
     ddP = -Cinv
     dP = ddP @ w
-    P = 0.5 * np.inner(w, dP)
+    P = 0.5 * float(np.inner(w, dP))
+
+    if include_logdet and Cinv.shape[0] > 0:
+        Cinv_sym = 0.5 * (Cinv + Cinv.T)
+        eigvals = np.linalg.eigvalsh(Cinv_sym)
+        scale = max(float(np.max(np.abs(eigvals))), 1.0)
+        tol = max(Cinv.shape) * np.finfo(float).eps * scale
+        if np.any(eigvals < -tol):
+            raise ValueError("Precision matrix Cinv must be positive semidefinite.")
+        pos = eigvals[eigvals > tol]
+        if pos.size > 0:
+            P += 0.5 * float(np.sum(np.log(pos)))
+
     return P, dP, ddP

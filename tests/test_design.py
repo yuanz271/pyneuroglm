@@ -94,6 +94,73 @@ def test_compile_design_matrix_with_condition():
     assert np.any(X[:n_bins, 3:6] != 0.0)
 
 
+def test_spike_history_strictly_causal_on_bin_boundaries():
+    """Spikes on exact bin boundaries must not leak into their own response bin."""
+    expt = Experiment(time_unit="ms", binsize=10, eid=1)
+    expt.register_spike_train("sp", "Spikes")
+
+    trial = Trial(tid=0, duration=1000)
+    trial["sp"] = np.array([120.0, 180.0, 350.0])
+    expt.add_trial(trial)
+
+    dm = DesignMatrix(expt)
+    dm.add_covariate_spike("hist", "sp")
+    X = dm.compile_design_matrix()
+    y = dm.get_binned_spike("sp")
+
+    spike_bins = np.where(y > 0)[0]
+    assert len(spike_bins) == 3
+    # At every spike bin b, lag-1 spike history must NOT reflect the spike at b itself
+    for b in spike_bins:
+        assert X[b, 0] == 0.0
+        assert X[b + 1, 0] == 1.0
+
+
+def test_add_covariate_spike_accepts_custom_basis():
+    """add_covariate_spike must work with non-nonlinear bases (no nl_offset_in_ms dependency)."""
+    expt = Experiment(time_unit="ms", binsize=10, eid=1)
+    expt.register_spike_train("sp", "Spikes")
+
+    trial = Trial(tid=0, duration=500)
+    trial["sp"] = np.array([50.0, 150.0])
+    expt.add_trial(trial)
+
+    dm = DesignMatrix(expt)
+    custom_basis = make_smooth_temporal_basis("raised cosine", 100, 4, expt.binfun)
+    dm.add_covariate_spike("hist", "sp", basis=custom_basis)
+    X = dm.compile_design_matrix()
+    assert X.shape == (expt.binfun(500, True), 4)
+
+
+def test_zscore_constant_column_and_recompile_resets_zstats():
+    """Constant columns produce zeros (not NaN) and recompiling clears stale zstats."""
+    expt = Experiment(time_unit="ms", binsize=10, eid=1)
+    expt.register_continuous("const_sig", "Constant")
+    expt.register_continuous("var_sig", "Varying")
+
+    n_bins = expt.binfun(200, True)
+    trial = Trial(tid=0, duration=200)
+    trial["const_sig"] = np.full(n_bins, 3.0)
+    trial["var_sig"] = np.linspace(0.0, 10.0, n_bins)
+    expt.add_trial(trial)
+
+    dm = DesignMatrix(expt)
+    dm.add_covariate_raw("const_sig")
+    dm.add_covariate_raw("var_sig")
+    dm.compile_design_matrix()
+
+    with pytest.warns(UserWarning, match="Zero standard deviation"):
+        dm.zscore_columns()
+    assert np.all(np.isfinite(dm.X))
+    np.testing.assert_array_equal(dm.X[:, 0], 0.0)
+
+    # Recompiling must clear zstats so combine_weights does not rescale un-zscored weights
+    dm.compile_design_matrix()
+    assert dm.zstats == {}
+    ws = dm.combine_weights(np.array([1.0, 2.0]))
+    np.testing.assert_array_equal(ws["var_sig"]["data"], np.array([2.0]))
+
+
 # ---------------------------------------------------------------------------
 # MATLAB parity tests
 # ---------------------------------------------------------------------------

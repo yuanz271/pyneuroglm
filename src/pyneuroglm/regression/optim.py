@@ -44,6 +44,7 @@ class Objective:
         self._fun = fun
         self._ret = None
         self._x = None
+        self._args_ids = None
         self._flip_sign = flip_sign
 
     def _compute(self, x, *args) -> tuple:
@@ -62,8 +63,15 @@ class Objective:
         tuple
             Tuple containing (value, gradient, Hessian).
         """
-        if self._x is None or self._ret is None or not np.array_equal(x, self._x):
+        args_ids = tuple(id(a) for a in args)
+        if (
+            self._x is None
+            or self._ret is None
+            or self._args_ids != args_ids
+            or not np.array_equal(x, self._x)
+        ):
             self._x = x.copy()
+            self._args_ids = args_ids
             ret = self._fun(x, *args)
             if self._flip_sign:
                 ret = tuple(-v for v in ret)

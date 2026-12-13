@@ -2,7 +2,8 @@
 Posterior objectives and fitting routines.
 
 Provides helpers to compose log-likelihoods with Gaussian priors and
-fit GLMs via Newton-CG, returning MAP weights and uncertainty.
+fit GLMs via trust-region Newton-CG (``trust-ncg``), returning MAP weights
+and Laplace posterior uncertainty.
 """
 
 from collections.abc import Callable
@@ -10,6 +11,7 @@ from typing import Any
 import warnings
 
 import numpy as np
+from scipy.linalg import cho_factor, cho_solve
 from scipy.optimize import minimize
 from . import nonlinearity, likelihood, prior, optim
 
@@ -184,9 +186,11 @@ def initialize_zero(X, y, Cinv, cvfolds=None, bias=True, nlin=None):
     cvfolds : any, optional
         Cross-validation folds (not implemented).
     bias : bool, optional
-        If True, initialize the first weight as the mean of y.
+        If True, initialize the first weight as the mean of y (optionally
+        transformed by `nlin`).
     nlin : callable or None, optional
-        Nonlinearity to apply to the bias.
+        Link function (e.g., ``np.log`` for Poisson) applied to ``mean(y)`` to
+        map the expected response onto the linear predictor scale.
 
     Returns
     -------
@@ -194,10 +198,14 @@ def initialize_zero(X, y, Cinv, cvfolds=None, bias=True, nlin=None):
         Initial weights.
     """
     w = np.zeros(X.shape[1])
-    if bias:
-        w0 = np.mean(y)
+    if bias and X.shape[1] > 0:
+        w0 = float(np.mean(y))
         if nlin is not None:
-            w0 = nlin(w0)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                w0_trans = nlin(w0)
+            if not np.isfinite(w0_trans):
+                w0_trans = nlin(max(w0, 1e-10))
+            w0 = w0_trans
         w[0] = w0
     return w
 
@@ -212,7 +220,7 @@ def get_posterior_weights(
     init_kwargs=None,
 ):
     """
-    Fit a GLM by maximizing the posterior and return weights, standard deviations, and Hessian.
+    Maximize the posterior and return MAP weights, standard deviations, and inverse Hessian.
 
     Parameters
     ----------
@@ -236,9 +244,9 @@ def get_posterior_weights(
     w : numpy.ndarray
         MAP weights.
     sd : numpy.ndarray
-        Standard deviations of the weights.
+        Marginal posterior standard deviations (Laplace approximation).
     invH : numpy.ndarray
-        Inverse Hessian at the MAP weights (approximate covariance).
+        Inverse negative Hessian at the MAP weights (approximate posterior covariance).
 
     Raises
     ------
@@ -252,6 +260,20 @@ def get_posterior_weights(
         args = (X, y, Cinv, np.arange(len(y)))
         obj = get_posterior_function(dist)
         obj = optim.Objective(obj, flip_sign=True)
+
+        # Guard against non-finite initial evaluations (e.g., exp(X @ w0) overflow
+        # when linear least squares is used on large Poisson counts)
+        f0 = obj.function(w0, *args)
+        g0 = obj.gradient(w0, *args)
+        if not np.isfinite(f0) or not np.all(np.isfinite(g0)):
+            warnings.warn(
+                "Initial weights produced non-finite objective or gradient; "
+                "falling back to safe zero initialization."
+            )
+            fallback_nlin = np.log if dist == "poisson" else None
+            has_bias = X.shape[1] > 0 and bool(np.all(X[:, 0] == 1.0))
+            w0 = initialize_zero(X, y, Cinv, cvfolds, bias=has_bias, nlin=fallback_nlin)
+
         opt: Any = minimize(
             obj.function,
             w0,
@@ -263,13 +285,14 @@ def get_posterior_weights(
         )
         if not opt.success:
             warnings.warn("Optimization not succeed")
-        # print(opt)
         w = opt.x
         H: Any = obj.hessian(w, *args)  # negative Hessian
-        # Ensure H is a floating-point array for np.linalg.inv
+        H_sym = 0.5 * (H + H.T)
         try:
-            invH = np.linalg.inv(H)
-            sd = np.sqrt(invH.diagonal())
+            c, lower = cho_factor(H_sym)
+            invH = cho_solve((c, lower), np.eye(H_sym.shape[0]))
+            invH = 0.5 * (invH + invH.T)
+            sd = np.sqrt(np.maximum(invH.diagonal(), 0.0))
         except np.linalg.LinAlgError as e:
             warnings.warn(f"Hessian inversion failed: {e}")
             invH = np.full(H.shape, np.nan)

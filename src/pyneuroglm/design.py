@@ -203,7 +203,7 @@ class DesignMatrix:
             **kwargs,
         )
 
-    def add_covariate_spike(self, label, stim_label, description=None, basis=None):
+    def add_covariate_spike(self, label, stim_label, description=None, basis=None, offset=None):
         """
         Add a spike covariate with a default or provided basis.
 
@@ -217,10 +217,18 @@ class DesignMatrix:
             Description of the covariate.
         basis : Basis or None, optional
             Basis object for the spike covariate, or None for default.
+        offset : float or None, optional
+            Causal lag offset in experiment time units. Defaults to one time bin
+            (``experiment.binsize``) to exclude instantaneous self-coupling.
 
         Returns
         -------
         None
+
+        Raises
+        ------
+        ValueError
+            If `offset` is not strictly positive.
         """
         if basis is None:
             basis = make_nonlinear_raised_cos(
@@ -230,10 +238,10 @@ class DesignMatrix:
                 1.0,
             )
 
-        offset = basis.kwargs["nl_offset_in_ms"] / self.experiment.time_unit_to_ms_ratio
-        assert (
-            offset > 0
-        ), "offset must be greater than 0"  # make sure causal. no instantaneous interaction
+        if offset is None:
+            offset = self.experiment.binsize
+        if offset <= 0:
+            raise ValueError(f"offset must be greater than 0, got {offset}.")
         binfun = self.experiment.binfun
 
         covar = Covariate(
@@ -369,13 +377,21 @@ class DesignMatrix:
         trials = self._filter_trials(trial_indices)
         expt = self.experiment
 
-        s = [
-            _time2bin(trial[label], binwidth=expt.binsize, start=0, stop=trial.duration)
-            for trial in trials
-        ]
-        s = np.concatenate(s)
+        s = []
+        for trial in trials:
+            n_bins = expt.binfun(trial.duration, True)
+            sp = np.asarray(trial[label], dtype=float).ravel()
+            valid = (sp >= 0.0) & (sp <= trial.duration)
+            sp = sp[valid]
+            if sp.size == 0:
+                counts = np.zeros(n_bins, dtype=float)
+            else:
+                idx = np.asarray(expt.binfun(sp, False), dtype=int)
+                idx = idx[(idx >= 0) & (idx < n_bins)]
+                counts = np.bincount(idx, minlength=n_bins).astype(float)
+            s.append(counts)
 
-        return s
+        return np.concatenate(s)
 
     def compile_design_matrix(self, trial_indices=None) -> NDArray:
         """
@@ -423,6 +439,7 @@ class DesignMatrix:
             X.append(Xt)
 
         self._X = np.vstack(X)
+        self.zstats = {}
 
         return self._X
 
@@ -490,7 +507,8 @@ class DesignMatrix:
                 else:
                     tr = basis.tr
 
-                tr = np.tile(tr[:, None] * binsize + covar.offset, (1, sdim))
+                actual_offset = ceil(covar.offset / binsize) * binsize
+                tr = np.tile(tr[:, None] * binsize + actual_offset, (1, sdim))
 
             return {"label": covar.label, "tr": tr, "data": wout}
 
@@ -542,18 +560,31 @@ class DesignMatrix:
         X = self.X
 
         if column_indices is None:
+            if self.zstats:
+                warnings.warn(
+                    "Design matrix columns have already been z-scored; overwriting zstats."
+                )
             X, m, s = zscore(X)
+            self._X = X
+            self.zstats["m"] = m
+            self.zstats["s"] = s
         else:
-            Z, mm, ss = zscore(X[:, column_indices])
-            m = np.zeros((1, X.shape[1]))
-            s = np.ones((1, X.shape[1]))
-            m[:, column_indices] = mm
-            s[:, column_indices] = ss
-            X[:, column_indices] = Z
-
-        self._X = X
-        self.zstats["m"] = m
-        self.zstats["s"] = s
+            col_idx = np.asarray(column_indices)
+            if self.zstats:
+                m = self.zstats["m"].copy()
+                s = self.zstats["s"].copy()
+                if np.any(m[:, col_idx] != 0.0) or np.any(s[:, col_idx] != 1.0):
+                    warnings.warn("Some specified columns have already been z-scored.")
+            else:
+                m = np.zeros((1, X.shape[1]))
+                s = np.ones((1, X.shape[1]))
+            Z, mm, ss = zscore(X[:, col_idx])
+            m[:, col_idx] = mm
+            s[:, col_idx] = ss
+            X[:, col_idx] = Z
+            self._X = X
+            self.zstats["m"] = m
+            self.zstats["s"] = s
 
 
 @dataclass
