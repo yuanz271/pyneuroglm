@@ -243,13 +243,12 @@ class DesignMatrix:
             offset = self.experiment.binsize
         if offset <= 0:
             raise ValueError(f"offset must be greater than 0, got {offset}.")
-        binfun = self.experiment.binfun
 
         covar = Covariate(
             self,
             label,
             description,
-            lambda trial: delta_stim(binfun(trial[stim_label]), binfun(trial.duration, True)),
+            lambda trial: self._bin_trial_spikes(trial, stim_label)[:, None],
             basis,
             offset,
         )
@@ -352,6 +351,18 @@ class DesignMatrix:
         trials = self._filter_trials(trial_indices)
         return np.concatenate([trial[label] for trial in trials])
 
+    def _bin_trial_spikes(self, trial, label) -> NDArray:
+        """Bin a single trial's spike times onto the experiment bin lattice."""
+        expt = self.experiment
+        n_bins = expt.binfun(trial.duration, True)
+        sp = np.asarray(trial[label], dtype=float).ravel()
+        sp = sp[(sp >= 0.0) & (sp <= trial.duration)]
+        if sp.size == 0:
+            return np.zeros(n_bins, dtype=float)
+        idx = np.asarray(expt.binfun(sp, False), dtype=int)
+        idx = idx[(idx >= 0) & (idx < n_bins)]
+        return np.bincount(idx, minlength=n_bins).astype(float)
+
     def get_binned_spike(self, label, trial_indices=None, concat=True) -> NDArray:
         """
         Get binned spike counts for a label across selected trials.
@@ -376,23 +387,7 @@ class DesignMatrix:
         implementation always concatenates per-trial results.
         """
         trials = self._filter_trials(trial_indices)
-        expt = self.experiment
-
-        s = []
-        for trial in trials:
-            n_bins = expt.binfun(trial.duration, True)
-            sp = np.asarray(trial[label], dtype=float).ravel()
-            valid = (sp >= 0.0) & (sp <= trial.duration)
-            sp = sp[valid]
-            if sp.size == 0:
-                counts = np.zeros(n_bins, dtype=float)
-            else:
-                idx = np.asarray(expt.binfun(sp, False), dtype=int)
-                idx = idx[(idx >= 0) & (idx < n_bins)]
-                counts = np.bincount(idx, minlength=n_bins).astype(float)
-            s.append(counts)
-
-        return np.concatenate(s)
+        return np.concatenate([self._bin_trial_spikes(trial, label) for trial in trials])
 
     def compile_design_matrix(self, trial_indices=None) -> NDArray:
         """
@@ -558,38 +553,21 @@ class DesignMatrix:
         -------
         None
         """
-        X = self.X
+        X = self.X.copy()
+        col_idx = np.arange(X.shape[1]) if column_indices is None else np.atleast_1d(column_indices)
+        m = self.zstats["m"].copy() if self.zstats else np.zeros((1, X.shape[1]))
+        s = self.zstats["s"].copy() if self.zstats else np.ones((1, X.shape[1]))
 
-        if self.zstats:
-            m = self.zstats["m"].copy()
-            s = self.zstats["s"].copy()
-        else:
-            m = np.zeros((1, X.shape[1]))
-            s = np.ones((1, X.shape[1]))
+        if self.zstats and (np.any(m[:, col_idx] != 0.0) or np.any(s[:, col_idx] != 1.0)):
+            warnings.warn("Some specified columns have already been z-scored; composing zstats.")
 
-        if column_indices is None:
-            if self.zstats:
-                warnings.warn(
-                    "Design matrix columns have already been z-scored; composing zstats."
-                )
-            Z, mm, ss = zscore(X)
-            m = m + s * mm
-            s = s * ss
-            self._X = Z
-        else:
-            col_idx = np.atleast_1d(column_indices)
-            if self.zstats and (np.any(m[:, col_idx] != 0.0) or np.any(s[:, col_idx] != 1.0)):
-                warnings.warn(
-                    "Some specified columns have already been z-scored; composing zstats."
-                )
-            Z, mm, ss = zscore(X[:, col_idx])
-            m[:, col_idx] = m[:, col_idx] + s[:, col_idx] * mm
-            s[:, col_idx] = s[:, col_idx] * ss
-            X[:, col_idx] = Z
-            self._X = X
+        Z, mm, ss = zscore(X[:, col_idx])
+        m[:, col_idx] += s[:, col_idx] * mm
+        s[:, col_idx] *= ss
+        X[:, col_idx] = Z
 
-        self.zstats["m"] = m
-        self.zstats["s"] = s
+        self._X = X
+        self.zstats = {"m": m, "s": s}
 
 
 @dataclass

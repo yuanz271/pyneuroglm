@@ -11,47 +11,14 @@ from sklearn.utils.validation import check_X_y, check_array, check_is_fitted
 
 from .empirical_bayes import log_evidence
 from .likelihood import poisson as poisson_loglik
-from .nonlinearity import exp as _poisson_link_fun
-from .posterior import get_posterior_weights, initialize_zero, initialize_lstsq
+from .likelihood import poisson_exp_loglik
+from .posterior import get_posterior_weights, initialize_lstsq, initialize_zero
 from .prior import gaussian_zero_mean_inv, ridge_Cinv
 
-
-def make_loglikelihood(X, y):
-    """
-    Create a log-likelihood function for Poisson regression.
-
-    Parameters
-    ----------
-    X : array-like of shape (n_samples, n_features)
-        Design matrix.
-    y : array-like of shape (n_samples,)
-        Response variable.
-
-    Returns
-    -------
-    callable
-        Log-likelihood function that takes weights as input.
-    """
-
-    def loglik(w, *args):
-        """
-        Compute the Poisson log-likelihood for weight vector `w`.
-
-        Parameters
-        ----------
-        w : array-like of shape (n_features,)
-            Weight vector at which to evaluate the log-likelihood.
-        *args
-            Ignored additional arguments (for sklearn compatibility).
-
-        Returns
-        -------
-        float
-            Log-likelihood value.
-        """
-        return poisson_loglik(w, X, y, _poisson_link_fun)
-
-    return loglik
+_INITIALIZERS = {
+    "zero": initialize_zero,
+    "lstsq": initialize_lstsq,
+}
 
 
 def log_evidence_scorer(estimator, X, y):
@@ -61,8 +28,8 @@ def log_evidence_scorer(estimator, X, y):
     Parameters
     ----------
     estimator : BayesianGLMRegressor
-        Fitted estimator with `coef_`, `alpha`, and optionally `intercept_`
-        attributes.
+        Fitted estimator with `coef_`, `alpha`, `fit_intercept`, and optionally
+        `intercept_` attributes.
     X : array-like of shape (n_samples, n_features)
         Training feature matrix used to fit `estimator`.
     y : array-like of shape (n_samples,)
@@ -84,33 +51,29 @@ def log_evidence_scorer(estimator, X, y):
     held-out test fold. For cross-validation or held-out scoring, use
     ``estimator.score(X_test, y_test)`` instead.
     """
-    # Validate estimator is fitted and extract MAP weights, prior, intercept
     check_is_fitted(estimator, attributes=["coef_"])
     X, y = check_X_y(X, y, accept_sparse=False, y_numeric=True)
 
-    w = np.asarray(estimator.coef_).ravel()
+    w = np.asarray(estimator.coef_, dtype=float).ravel()
     X_ = X
-    has_intercept = getattr(estimator, "fit_intercept", False)
+    has_intercept = bool(getattr(estimator, "fit_intercept", False))
     if has_intercept:
         w = np.concatenate([[estimator.intercept_], w])
         X_ = np.column_stack((np.ones(X.shape[0]), X))
 
-    m = X_.shape[1]
     alpha = getattr(estimator, "alpha", 1.0)
-    # Prior: ridge with (usually) shape (m, m)
-    Cinv = ridge_Cinv(alpha, m, has_intercept)
+    Cinv = ridge_Cinv(alpha, X_.shape[1], has_intercept)
 
-    loglik = make_loglikelihood(X_, y)
-    # Assemble log_evidence params
-    log_ev = log_evidence(
-        param=w,
-        hyperparam=Cinv,
-        loglik=loglik,
-        llargs=(),
-        logprior=gaussian_zero_mean_inv,
-        lpargs=(),
+    return float(
+        log_evidence(
+            param=w,
+            hyperparam=Cinv,
+            loglik=lambda w_: poisson_loglik(w_, X_, y),
+            llargs=(),
+            logprior=gaussian_zero_mean_inv,
+            lpargs=(),
+        )
     )
-    return float(log_ev)
 
 
 class BayesianGLMRegressor(RegressorMixin, BaseEstimator):
@@ -201,17 +164,19 @@ class BayesianGLMRegressor(RegressorMixin, BaseEstimator):
         Raises
         ------
         ValueError
-            If an unsupported distribution or initialization method is supplied.
+            If an unsupported distribution, negative alpha, or unknown
+            initialization method is supplied.
         """
         if alpha < 0:
             raise ValueError(f"alpha must be non-negative, got {alpha}.")
-        if dist not in ["poisson"]:
+        if dist != "poisson":
             raise ValueError(
                 f"Unsupported distribution: {dist}. Supported distributions: ['poisson']"
             )
-        if initialize not in ["zero", "lstsq"]:
+        if initialize not in _INITIALIZERS:
             raise ValueError(
-                f"Unsupported initialization: {initialize}. Supported methods: ['zero', 'lstsq']"
+                f"Unsupported initialization: {initialize}. "
+                f"Supported methods: {list(_INITIALIZERS)}"
             )
 
         self.alpha = alpha
@@ -219,6 +184,22 @@ class BayesianGLMRegressor(RegressorMixin, BaseEstimator):
         self.fit_intercept = fit_intercept
         self.initialize = initialize
         self.init_kwargs = init_kwargs
+
+    def _validate_X(self, X):
+        """Validate fitted state and feature dimensionality of `X`."""
+        check_is_fitted(self)
+        X = check_array(X, accept_sparse=False)
+        if X.shape[1] != self.n_features_in_:
+            raise ValueError(
+                f"X has {X.shape[1]} features, but this regressor "
+                f"was fitted with {self.n_features_in_} features."
+            )
+        return X
+
+    def _linear_predictor(self, X):
+        """Compute the linear predictor ``X @ coef_ + intercept_``."""
+        eta = X @ self.coef_
+        return eta + self.intercept_ if self.fit_intercept else eta
 
     def fit(self, X, y):
         """
@@ -230,7 +211,7 @@ class BayesianGLMRegressor(RegressorMixin, BaseEstimator):
             Training data feature matrix.
         y : array-like of shape (n_samples,)
             Target values. For Poisson distribution, should be non-negative
-            integer counts.
+            counts.
 
         Returns
         -------
@@ -240,74 +221,42 @@ class BayesianGLMRegressor(RegressorMixin, BaseEstimator):
         Raises
         ------
         ValueError
-            If the initialization method is unknown or if input validation fails.
+            If parameters or input arrays are invalid.
         """
-        # Validate input
         if self.alpha < 0:
             raise ValueError(f"alpha must be non-negative, got {self.alpha}.")
+        if self.initialize not in _INITIALIZERS:
+            raise ValueError(f"Unknown initialization method: {self.initialize}")
+
         X, y = check_X_y(X, y, accept_sparse=False, y_numeric=True)
         if self.dist == "poisson" and np.any(y < 0):
             raise ValueError("Target values y must be non-negative for Poisson distribution.")
         self.n_features_in_ = X.shape[1]
 
-        # Prepare design matrix
-        if self.fit_intercept:
-            X_ = np.column_stack((np.ones(X.shape[0]), X))
-        else:
-            X_ = X
-
-        # Create inverse covariance matrix for prior (must match X_ dimensions)
+        X_ = np.column_stack((np.ones(X.shape[0]), X)) if self.fit_intercept else X
         Cinv = ridge_Cinv(self.alpha, X_.shape[1], self.fit_intercept)
 
-        # Map initialization string to function
-        if self.initialize == "zero":
-            init_func = initialize_zero
-        elif self.initialize == "lstsq":
-            init_func = initialize_lstsq
-        else:
-            raise ValueError(f"Unknown initialization method: {self.initialize}")
-
-        # Prepare initialization kwargs without mutating self.init_kwargs
+        init_func = _INITIALIZERS[self.initialize]
         init_kwargs = dict(self.init_kwargs) if self.init_kwargs is not None else {}
-
-        # For zero initialization, align bias handling with fit_intercept and use
-        # log(mean(y)) for Poisson so that exp(w0) = mean(y) at the starting point.
         if self.initialize == "zero":
             init_kwargs.setdefault("bias", self.fit_intercept)
             if self.dist == "poisson":
                 init_kwargs.setdefault("nlin", np.log)
 
-        # Fit the model using get_posterior_weights
         w, sd, invH = get_posterior_weights(
-            X_, y, Cinv, dist=self.dist, cvfolds=None, initialize=init_func, init_kwargs=init_kwargs
+            X_, y, Cinv, dist=self.dist, initialize=init_func, init_kwargs=init_kwargs
         )
 
-        # Store results
         if self.fit_intercept:
-            self.intercept_ = w[0]
-            self.coef_ = w[1:]
-            self.intercept_std_ = sd[0]
-            self.coef_std_ = sd[1:]
+            self.intercept_, self.coef_ = w[0], w[1:]
+            self.intercept_std_, self.coef_std_ = sd[0], sd[1:]
         else:
-            self.intercept_ = 0.0
-            self.coef_ = w
-            self.intercept_std_ = 0.0
-            self.coef_std_ = sd
-
+            self.intercept_, self.coef_ = 0.0, w
+            self.intercept_std_, self.coef_std_ = 0.0, sd
         self.hessian_inv_ = invH
 
-        # Compute training-data Laplace log-evidence at the MAP estimate
         try:
-            self.log_evidence_ = float(
-                log_evidence(
-                    param=w,
-                    hyperparam=Cinv,
-                    loglik=make_loglikelihood(X_, y),
-                    llargs=(),
-                    logprior=gaussian_zero_mean_inv,
-                    lpargs=(),
-                )
-            )
+            self.log_evidence_ = self.log_evidence(X, y)
         except ValueError as e:
             warnings.warn(f"Log evidence computation failed: {e}")
             self.log_evidence_ = float("nan")
@@ -334,29 +283,12 @@ class BayesianGLMRegressor(RegressorMixin, BaseEstimator):
         NotFittedError
             If the model has not been fitted yet.
         ValueError
-            If X has a different number of features than during training.
+            If `X` has a different number of features than during training.
         """
-        check_is_fitted(self)
-        X = check_array(X, accept_sparse=False)
-
-        if X.shape[1] != self.n_features_in_:
-            raise ValueError(
-                f"X has {X.shape[1]} features, but this regressor "
-                f"was fitted with {self.n_features_in_} features."
-            )
-
-        # Compute linear predictor
-        eta = X @ self.coef_
-        if self.fit_intercept:
-            eta += self.intercept_
-
-        # Apply inverse link function based on distribution
-        if self.dist == "poisson":
-            y_pred = np.exp(eta)
-        else:
+        X = self._validate_X(X)
+        if self.dist != "poisson":
             raise NotImplementedError(f"Prediction for distribution '{self.dist}' not implemented")
-
-        return y_pred
+        return np.exp(self._linear_predictor(X))
 
     def log_evidence(self, X, y):
         """
@@ -420,25 +352,12 @@ class BayesianGLMRegressor(RegressorMixin, BaseEstimator):
         if sample_weight is not None:
             raise NotImplementedError("Sample weights not supported")
 
-        check_is_fitted(self)
-        X, y = check_X_y(X, y, accept_sparse=False, y_numeric=True)
-
-        if X.shape[1] != self.n_features_in_:
-            raise ValueError(
-                f"X has {X.shape[1]} features, but this regressor "
-                f"was fitted with {self.n_features_in_} features."
-            )
+        X = self._validate_X(X)
+        _, y = check_X_y(X, y, accept_sparse=False, y_numeric=True)
 
         if self.dist != "poisson":
             raise NotImplementedError(f"Scoring for distribution '{self.dist}' not implemented")
-
         if np.any(y < 0):
             raise ValueError("Target values y must be non-negative for Poisson distribution.")
 
-        eta = X @ self.coef_
-        if self.fit_intercept:
-            eta = eta + self.intercept_
-
-        with np.errstate(over="ignore"):
-            lam = np.exp(eta)
-        return float(np.dot(y, eta) - np.sum(lam))
+        return poisson_exp_loglik(self._linear_predictor(X), y)

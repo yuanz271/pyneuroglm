@@ -12,7 +12,33 @@ from scipy.special import xlogy
 from . import nonlinearity
 
 
-def poisson(w, X, y, inverse_link, subset_inds=None) -> tuple[ArrayLike, ArrayLike, ArrayLike]:
+def poisson_exp_loglik(eta, y) -> float:
+    r"""
+    Compute the canonical exponential-link Poisson log-likelihood.
+
+    Evaluates :math:`\sum_i (y_i \eta_i - e^{\eta_i})` (up to the constant
+    :math:`-\sum_i \log(y_i!)`).
+
+    Parameters
+    ----------
+    eta : array-like of shape (n,)
+        Linear predictor :math:`X w`.
+    y : array-like of shape (n,)
+        Observed non-negative counts.
+
+    Returns
+    -------
+    float
+        Log-likelihood value.
+    """
+    with np.errstate(over="ignore"):
+        lam = np.exp(eta)
+    return float(np.dot(y, eta) - np.sum(lam))
+
+
+def poisson(
+    w, X, y, inverse_link=nonlinearity.exp, subset_inds=None
+) -> tuple[ArrayLike, ArrayLike, ArrayLike]:
     r"""
     Compute the log-likelihood, gradient, and Hessian for a Poisson GLM.
 
@@ -24,8 +50,10 @@ def poisson(w, X, y, inverse_link, subset_inds=None) -> tuple[ArrayLike, ArrayLi
         Design matrix.
     y : array-like of shape (n,)
         Observed non-negative counts.
-    inverse_link : callable
-        Inverse link function that returns (f, df, ddf) for input X @ w.
+    inverse_link : callable or None, default=nonlinearity.exp
+        Inverse link function that returns ``(f, df, ddf)`` for input ``X @ w``.
+        When ``None`` or :func:`pyneuroglm.regression.nonlinearity.exp`, the
+        canonical exponential-link fast path is used.
     subset_inds : array-like or None, optional
         Indices to subset the data. If None, use all data.
 
@@ -45,8 +73,8 @@ def poisson(w, X, y, inverse_link, subset_inds=None) -> tuple[ArrayLike, ArrayLi
 
     Notes
     -----
-    When `inverse_link` is :func:`pyneuroglm.regression.nonlinearity.exp`, the
-    canonical exponential-link identities (:math:`L = y^\top\eta - \sum e^\eta`,
+    When `inverse_link` is ``None`` or :func:`pyneuroglm.regression.nonlinearity.exp`,
+    the canonical exponential-link identities (:math:`L = y^\top\eta - \sum e^\eta`,
     :math:`\nabla L = X^\top(y - \lambda)`, :math:`\nabla^2 L = -X^\top\mathrm{diag}(\lambda)X`)
     are used directly to prevent catastrophic cancellation, premature overflow in
     :math:`\dot{\lambda}^2`, and underflow sign flips.
@@ -65,7 +93,7 @@ def poisson(w, X, y, inverse_link, subset_inds=None) -> tuple[ArrayLike, ArrayLi
     eta = X @ w
 
     # Canonical exponential inverse link fast path (numerically exact & stable)
-    if inverse_link is nonlinearity.exp:
+    if inverse_link is None or inverse_link is nonlinearity.exp:
         with np.errstate(over="ignore"):
             lam = np.exp(eta)
         L = float(np.dot(y, eta) - np.sum(lam))

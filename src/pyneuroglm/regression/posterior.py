@@ -7,15 +7,16 @@ and Laplace posterior uncertainty.
 """
 
 from collections.abc import Callable
-from typing import Any
 import warnings
 
 import numpy as np
+from numpy.typing import NDArray
 from scipy.linalg import cho_factor, cho_solve
-from . import nonlinearity, likelihood, prior, optim
+
+from . import likelihood, nonlinearity, prior
 
 
-def poisson(w, X, y, Cinv, nlfun, inds):
+def poisson(w, X, y, Cinv, nlfun=nonlinearity.exp, inds=None, include_logdet=True):
     """
     Compute the log-posterior, gradient, and Hessian for a Poisson GLM with Gaussian prior.
 
@@ -29,10 +30,13 @@ def poisson(w, X, y, Cinv, nlfun, inds):
         Observed counts.
     Cinv : array-like
         Inverse covariance matrix for the Gaussian prior.
-    nlfun : callable
-        Nonlinearity function.
-    inds : array-like
-        Array of indices to subset the data for computation.
+    nlfun : callable, default=nonlinearity.exp
+        Inverse link (nonlinearity) function.
+    inds : array-like or None, optional
+        Array of indices to subset the data for computation. If None, use all rows.
+    include_logdet : bool, default=True
+        Whether to include the prior pseudo-log-determinant in the returned
+        log-posterior value.
 
     Returns
     -------
@@ -44,38 +48,8 @@ def poisson(w, X, y, Cinv, nlfun, inds):
         Hessian of the log-posterior.
     """
     L, dL, ddL = likelihood.poisson(w, X, y, nlfun, inds)
-    P, dP, ddP = prior.gaussian_zero_mean_inv(w, Cinv)
+    P, dP, ddP = prior.gaussian_zero_mean_inv(w, Cinv, include_logdet=include_logdet)
     return L + P, dL + dP, ddL + ddP
-
-
-def bernoulli(w, X, y, Cinv, inds):
-    """
-    Compute the Bernoulli log-posterior with Gaussian prior (not implemented).
-
-    Parameters
-    ----------
-    w : array-like
-        Regression weights.
-    X : array-like
-        Design matrix.
-    y : array-like
-        Observed binary outcomes.
-    Cinv : array-like
-        Inverse covariance matrix for the Gaussian prior.
-    inds : array-like
-        Indices selecting rows of `X` and `y` to include.
-
-    Returns
-    -------
-    tuple[float, numpy.ndarray, numpy.ndarray]
-        Tuple containing the log-posterior, gradient, and Hessian.
-
-    Raises
-    ------
-    NotImplementedError
-        This function is not implemented.
-    """
-    raise NotImplementedError
 
 
 def get_posterior_function(dist) -> Callable:
@@ -85,12 +59,12 @@ def get_posterior_function(dist) -> Callable:
     Parameters
     ----------
     dist : str
-        Distribution name ("poisson", ...).
+        Distribution name ("poisson").
 
     Returns
     -------
     callable
-        Posterior function for the specified distribution.
+        Posterior function ``(w, X, y, Cinv, inds) -> (L, dL, ddL)``.
 
     Raises
     ------
@@ -99,48 +73,16 @@ def get_posterior_function(dist) -> Callable:
     """
     match dist:
         case "poisson":
-            nlfun = nonlinearity.exp
-            return lambda w, X, y, Cinv, inds: poisson(w, X, y, Cinv, nlfun, inds)
-        case _:
-            raise NotImplementedError(f"{dist=}")
-        # case "bernoulli":
-        # return lambda w, X, y, Cinv, inds: bernoulli_neg_log_posterior(
-        #     w, X, y, Cinv, inds
-        # )
-
-
-def get_likelihood_function(dist, **kwargs):
-    """
-    Get a likelihood function for the specified distribution.
-
-    Parameters
-    ----------
-    dist : str
-        Distribution name ("poisson", ...).
-    **kwargs
-        Additional keyword arguments.
-
-    Returns
-    -------
-    callable
-        Likelihood function for the specified distribution.
-
-    Raises
-    ------
-    NotImplementedError
-        If the distribution is not supported.
-    """
-    match dist:
-        case "poisson":
-            nlfun = nonlinearity.exp
-            return lambda w, X, y, Cinv, inds: likelihood.poisson(w, X, y, nlfun, inds)
+            return lambda w, X, y, Cinv, inds=None: poisson(
+                w, X, y, Cinv, nonlinearity.exp, inds
+            )
         case _:
             raise NotImplementedError(f"{dist=}")
 
 
 def initialize_lstsq(X, y, Cinv, cvfolds=None):
     """
-    Initialize weights using least squares.
+    Initialize weights using regularized least squares.
 
     Parameters
     ----------
@@ -163,16 +105,14 @@ def initialize_lstsq(X, y, Cinv, cvfolds=None):
     NotImplementedError
         If cross-validation is requested.
     """
-    if cvfolds is None:
-        w0 = np.linalg.lstsq(X.T @ X + Cinv, X.T @ y)[0]
-    else:
+    if cvfolds is not None:
         raise NotImplementedError
-    return w0
+    return np.linalg.lstsq(X.T @ X + Cinv, X.T @ y)[0]
 
 
 def initialize_zero(X, y, Cinv, cvfolds=None, bias=True, nlin=None):
     """
-    Initialize weights using zeros or mean for bias.
+    Initialize weights using zeros or transformed mean for bias.
 
     Parameters
     ----------
@@ -185,7 +125,7 @@ def initialize_zero(X, y, Cinv, cvfolds=None, bias=True, nlin=None):
     cvfolds : any, optional
         Cross-validation folds (not implemented).
     bias : bool, optional
-        If True, initialize the first weight as the mean of y (optionally
+        If True, initialize the first weight as the mean of `y` (optionally
         transformed by `nlin`).
     nlin : callable or None, optional
         Link function (e.g., ``np.log`` for Poisson) applied to ``mean(y)`` to
@@ -195,7 +135,15 @@ def initialize_zero(X, y, Cinv, cvfolds=None, bias=True, nlin=None):
     -------
     numpy.ndarray
         Initial weights.
+
+    Raises
+    ------
+    NotImplementedError
+        If cross-validation is requested.
     """
+    if cvfolds is not None:
+        raise NotImplementedError
+
     w = np.zeros(X.shape[1])
     if bias and X.shape[1] > 0:
         w0 = float(np.mean(y))
@@ -209,28 +157,81 @@ def initialize_zero(X, y, Cinv, cvfolds=None, bias=True, nlin=None):
     return w
 
 
+def _solve_newton_step(H_sym: NDArray, g: NDArray) -> tuple[NDArray, bool]:
+    """
+    Compute a descent direction for ``H_sym @ p = -g`` via Cholesky.
+
+    Falls back to adaptive Levenberg-Marquardt damping if `H_sym` is not
+    strictly positive definite, and finally to steepest descent ``-g``.
+
+    Returns
+    -------
+    p : numpy.ndarray
+        Descent direction.
+    is_exact_newton : bool
+        True only when `p` came from an undamped Cholesky solve of `H_sym`.
+    """
+    try:
+        c, lower = cho_factor(H_sym)
+        p = cho_solve((c, lower), -g)
+        if np.all(np.isfinite(p)) and float(np.dot(g, p)) < 0.0:
+            return p, True
+    except np.linalg.LinAlgError:
+        pass
+
+    eye = np.eye(H_sym.shape[0])
+    reg = 1e-8 * max(float(np.max(np.abs(np.diag(H_sym)))), 1.0)
+    for _ in range(12):
+        try:
+            c, lower = cho_factor(H_sym + reg * eye)
+            p = cho_solve((c, lower), -g)
+            if np.all(np.isfinite(p)) and float(np.dot(g, p)) < 0.0:
+                return p, False
+        except np.linalg.LinAlgError:
+            pass
+        reg *= 10.0
+
+    return -g, False
+
+
+def _armijo_backtrack(
+    eval_f: Callable[[NDArray], float],
+    w: NDArray,
+    f: float,
+    p: NDArray,
+    g_dot_p: float,
+    c1: float = 1e-4,
+) -> tuple[NDArray, bool]:
+    """Perform Armijo backtracking line search along descent direction `p`."""
+    step = 1.0
+    while step >= 1e-12:
+        w_new = w + step * p
+        f_new = float(eval_f(w_new))
+        if np.isfinite(f_new) and f_new <= f + c1 * step * g_dot_p:
+            return w_new, True
+        step *= 0.5
+    return w, False
+
+
 def _newton_cholesky(
-    obj: optim.Objective,
-    w0: np.ndarray,
-    args: tuple,
+    eval_fgh: Callable[[NDArray], tuple[float, NDArray, NDArray]],
+    w0: NDArray,
+    eval_f: Callable[[NDArray], float] | None = None,
     gtol: float = 1e-6,
     max_iter: int = 100,
-) -> tuple[np.ndarray, bool]:
+) -> tuple[NDArray, NDArray, bool]:
     """
     Minimize a smooth convex objective using damped Newton-Cholesky.
 
-    Solves :math:`H p = -g` via Cholesky factorization with Levenberg-Marquardt
-    damping if :math:`H` is not positive definite, followed by Armijo
-    backtracking line search.
-
     Parameters
     ----------
-    obj : optim.Objective
-        Objective wrapper returning value, gradient, and Hessian.
+    eval_fgh : callable
+        Function mapping ``w -> (f, g, H)`` (value, gradient, Hessian).
     w0 : numpy.ndarray of shape (p,)
         Initial parameter vector.
-    args : tuple
-        Extra positional arguments forwarded to `obj`.
+    eval_f : callable or None, optional
+        Optional fast value-only evaluator ``w -> f`` used during Armijo
+        backtracking. Defaults to ``lambda w: eval_fgh(w)[0]``.
     gtol : float, default=1e-6
         Infinity-norm gradient convergence tolerance.
     max_iter : int, default=100
@@ -240,71 +241,42 @@ def _newton_cholesky(
     -------
     w : numpy.ndarray of shape (p,)
         Optimized parameter vector.
+    H : numpy.ndarray of shape (p, p)
+        Hessian evaluated at `w`.
     converged : bool
         Whether the optimality criteria were satisfied.
     """
     w = np.asarray(w0, dtype=float).copy()
-    p_dim = w.shape[0]
-    eye = np.eye(p_dim)
-    c1 = 1e-4
+    if eval_f is None:
+        eval_f = lambda x: float(eval_fgh(x)[0])  # noqa: E731
+
+    f, g, H = eval_fgh(w)
+    g = np.asarray(g, dtype=float)
+    H = np.asarray(H, dtype=float)
 
     for _ in range(max_iter):
-        f = float(obj.function(w, *args))
-        g = np.asarray(obj.gradient(w, *args), dtype=float)
-        H = np.asarray(obj.hessian(w, *args), dtype=float)
-
-        g_inf = float(np.max(np.abs(g))) if p_dim > 0 else 0.0
+        g_inf = float(np.max(np.abs(g))) if w.size > 0 else 0.0
         if g_inf <= gtol:
-            return w, True
+            return w, H, True
 
         H_sym = 0.5 * (H + H.T)
-        # Solve H p = -g via Cholesky; add adaptive diagonal damping if H is not SPD
-        p = None
-        try:
-            c, lower = cho_factor(H_sym)
-            p = cho_solve((c, lower), -g)
-        except np.linalg.LinAlgError:
-            diag_scale = max(float(np.max(np.abs(np.diag(H_sym)))), 1.0)
-            reg = 1e-8 * diag_scale
-            for _ in range(12):
-                try:
-                    c, lower = cho_factor(H_sym + reg * eye)
-                    p = cho_solve((c, lower), -g)
-                    break
-                except np.linalg.LinAlgError:
-                    reg *= 10.0
-
-        if p is None or not np.all(np.isfinite(p)):
-            p = -g
-
+        p, is_exact_newton = _solve_newton_step(H_sym, g)
         g_dot_p = float(np.dot(g, p))
-        if g_dot_p >= 0.0:
-            p = -g
-            g_dot_p = -float(np.dot(g, g))
-
         newton_dec = 0.5 * (-g_dot_p)
-        f_scale = max(1.0, abs(f))
 
-        # Armijo backtracking line search
-        step = 1.0
-        accepted = False
-        while step >= 1e-12:
-            w_new = w + step * p
-            f_new = float(obj.function(w_new, *args))
-            if np.isfinite(f_new) and f_new <= f + c1 * step * g_dot_p:
-                w = w_new
-                accepted = True
-                break
-            step *= 0.5
-
+        w_next, accepted = _armijo_backtrack(eval_f, w, float(f), p, g_dot_p)
         if not accepted:
-            # At float64 precision floor where f(w) - f(w + step*p) cannot be resolved
-            if newton_dec <= 1e-11 * f_scale or g_inf <= 1e-5:
-                return w, True
-            return w, False
+            f_scale = max(1.0, abs(float(f)))
+            converged = (is_exact_newton and newton_dec <= 1e-11 * f_scale) or g_inf <= 1e-5
+            return w, H, converged
 
-    g_final = np.asarray(obj.gradient(w, *args), dtype=float)
-    return w, bool(p_dim == 0 or np.max(np.abs(g_final)) <= gtol)
+        w = w_next
+        f, g, H = eval_fgh(w)
+        g = np.asarray(g, dtype=float)
+        H = np.asarray(H, dtype=float)
+
+    g_inf = float(np.max(np.abs(g))) if w.size > 0 else 0.0
+    return w, H, g_inf <= gtol
 
 
 def get_posterior_weights(
@@ -328,7 +300,7 @@ def get_posterior_weights(
     Cinv : array-like
         Inverse covariance matrix for the prior.
     dist : str, optional
-        Distribution name ("poisson", ...).
+        Distribution name ("poisson").
     cvfolds : any, optional
         Cross-validation folds (not implemented).
     initialize : callable, optional
@@ -348,45 +320,52 @@ def get_posterior_weights(
     Raises
     ------
     NotImplementedError
-        If cross-validation is requested.
+        If `dist` is unsupported or cross-validation is requested.
     """
-    if cvfolds is None:
-        if init_kwargs is None:
-            init_kwargs = {}
-        w0 = initialize(X, y, Cinv, cvfolds, **init_kwargs)
-        args = (X, y, Cinv, np.arange(len(y)))
-        obj = get_posterior_function(dist)
-        obj = optim.Objective(obj, flip_sign=True)
-
-        # Guard against non-finite initial evaluations (e.g., exp(X @ w0) overflow
-        # when linear least squares is used on large Poisson counts)
-        f0 = obj.function(w0, *args)
-        g0 = obj.gradient(w0, *args)
-        h0 = obj.hessian(w0, *args)
-        if not np.isfinite(f0) or not np.all(np.isfinite(g0)) or not np.all(np.isfinite(h0)):
-            warnings.warn(
-                "Initial weights produced non-finite objective, gradient, or Hessian; "
-                "falling back to safe zero initialization."
-            )
-            fallback_nlin = np.log if dist == "poisson" else None
-            has_bias = X.shape[1] > 0 and bool(np.all(X[:, 0] == 1.0))
-            w0 = initialize_zero(X, y, Cinv, cvfolds, bias=has_bias, nlin=fallback_nlin)
-
-        w, converged = _newton_cholesky(obj, w0, args, gtol=1e-6)
-        if not converged:
-            warnings.warn("Optimization did not converge")
-        H: Any = obj.hessian(w, *args)  # negative Hessian
-        H_sym = 0.5 * (H + H.T)
-        try:
-            c, lower = cho_factor(H_sym)
-            invH = cho_solve((c, lower), np.eye(H_sym.shape[0]))
-            invH = 0.5 * (invH + invH.T)
-            sd = np.sqrt(np.maximum(invH.diagonal(), 0.0))
-        except np.linalg.LinAlgError as e:
-            warnings.warn(f"Hessian inversion failed: {e}")
-            invH = np.full(H.shape, np.nan)
-            sd = np.full(H.shape[0], np.nan)
-    else:
+    if cvfolds is not None:
         raise NotImplementedError
+    if dist != "poisson":
+        raise NotImplementedError(f"{dist=}")
+
+    X = np.asarray(X, dtype=float)
+    y = np.asarray(y, dtype=float)
+    Cinv = np.asarray(Cinv, dtype=float)
+
+    init_kwargs = {} if init_kwargs is None else init_kwargs
+    w0 = initialize(X, y, Cinv, cvfolds, **init_kwargs)
+
+    # Optimize negative log-posterior without recomputing constant log|Cinv|_+
+    def eval_fgh(w):
+        L, dL, ddL = poisson(w, X, y, Cinv, nonlinearity.exp, inds=None, include_logdet=False)
+        return -L, -dL, -ddL
+
+    def eval_f(w):
+        L = likelihood.poisson_exp_loglik(X @ w, y)
+        P = -0.5 * float(np.inner(w, Cinv @ w))
+        return -(L + P)
+
+    f0, g0, h0 = eval_fgh(w0)
+    if not np.isfinite(f0) or not np.all(np.isfinite(g0)) or not np.all(np.isfinite(h0)):
+        warnings.warn(
+            "Initial weights produced non-finite objective, gradient, or Hessian; "
+            "falling back to safe zero initialization."
+        )
+        has_bias = X.shape[1] > 0 and bool(np.all(X[:, 0] == 1.0))
+        w0 = initialize_zero(X, y, Cinv, cvfolds, bias=has_bias, nlin=np.log)
+
+    w, H, converged = _newton_cholesky(eval_fgh, w0, eval_f=eval_f, gtol=1e-6)
+    if not converged:
+        warnings.warn("Optimization did not converge")
+
+    H_sym = 0.5 * (H + H.T)
+    try:
+        c, lower = cho_factor(H_sym)
+        invH = cho_solve((c, lower), np.eye(H_sym.shape[0]))
+        invH = 0.5 * (invH + invH.T)
+        sd = np.sqrt(np.maximum(invH.diagonal(), 0.0))
+    except np.linalg.LinAlgError as e:
+        warnings.warn(f"Hessian inversion failed: {e}")
+        invH = np.full(H.shape, np.nan)
+        sd = np.full(H.shape[0], np.nan)
 
     return w, sd, invH
