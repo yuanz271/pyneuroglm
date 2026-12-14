@@ -146,7 +146,7 @@ def test_poisson_general_inverse_link_stability():
 
 
 def test_poisson_rejects_negative_counts():
-    """poisson log-likelihood must reject negative y values."""
+    """Poisson log-likelihood must reject negative y values."""
     X = np.ones((5, 1))
     y = np.array([0.0, 1.0, -1.0, 2.0, 0.0])
     with pytest.raises(ValueError, match="non-negative"):

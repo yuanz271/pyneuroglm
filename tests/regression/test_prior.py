@@ -28,7 +28,7 @@ def test_ridge_cinv_rejects_negative_rho():
 
 
 def test_gaussian_prior_parity():
-    """Verify gaussian_zero_mean_inv matches MATLAB quadratic term and includes logdet by default."""
+    """Verify gaussian_zero_mean_inv matches MATLAB quadratic term and adds logdet by default."""
     rng = np.random.default_rng(789)
     nx = 15
     rho = 1.5

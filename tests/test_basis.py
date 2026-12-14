@@ -62,7 +62,7 @@ def test_make_nonlinear_raised_cos_nonunit_binsize():
     basis_1ms = make_nonlinear_raised_cos(10, 1.0, (0.0, 100.0), 10.0)
     basis_10ms = make_nonlinear_raised_cos(10, 10.0, (0.0, 100.0), 10.0)
 
-    # Sampling the same continuous-time basis at 10 ms must match every 10th sample of the 1 ms basis
+    # Sampling the same continuous basis at 10 ms must match every 10th sample of the 1 ms basis
     np.testing.assert_allclose(basis_10ms.B, basis_1ms.B[::10], atol=1e-12)
     # Last basis vector should peak at 100 ms (tr = 10 bins * 10 ms/bin)
     peak_time_ms = basis_10ms.tr[int(np.argmax(basis_10ms.B[:, -1]))] * 10.0
