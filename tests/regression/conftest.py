@@ -114,11 +114,17 @@ def _load_design_matrix_and_spikes():
     return X, y
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def matlab_regression_data():
     """Load design matrix and spike counts, skip if MATLAB fixtures missing."""
     dm_path = _MATLAB_DIR / "exampleDM.mat"
+    if not dm_path.exists():
+        dm_path = _EXAMPLE_DIR / "exampleDM.mat"
+
     data_path = _MATLAB_DIR / "exampleData.mat"
+    if not data_path.exists():
+        data_path = _EXAMPLE_DIR / "exampleData.mat"
+
     if not dm_path.exists() or not data_path.exists():
         pytest.skip("MATLAB fixtures not found")
     return _load_design_matrix_and_spikes()

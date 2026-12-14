@@ -26,9 +26,9 @@ class TestPoissonLikelihoodParity:
         L_ref, dL_ref, H_ref = reference_poisson_negloglik(w, X, y)
         L_py, dL_py, H_py = poisson_loglik(w, X, y, exp_nonlinearity)
 
-        assert np.isclose(L_py, -L_ref, atol=TOL_LOGLIK)
-        assert np.max(np.abs(dL_py - (-dL_ref))) < TOL_GRADIENT
-        assert np.max(np.abs(H_py - (-H_ref))) < TOL_HESSIAN
+        assert np.isclose(L_py, -L_ref, rtol=1e-12, atol=TOL_LOGLIK)
+        assert np.allclose(dL_py, -dL_ref, rtol=1e-12, atol=TOL_GRADIENT)
+        assert np.allclose(H_py, -H_ref, rtol=1e-12, atol=TOL_HESSIAN)
 
     def test_likelihood_at_random_weights(self, data, reference_poisson_negloglik):
         """Verify parity at random (small) weights."""
@@ -39,9 +39,9 @@ class TestPoissonLikelihoodParity:
         L_ref, dL_ref, H_ref = reference_poisson_negloglik(w, X, y)
         L_py, dL_py, H_py = poisson_loglik(w, X, y, exp_nonlinearity)
 
-        assert np.isclose(L_py, -L_ref, atol=TOL_LOGLIK)
-        assert np.max(np.abs(dL_py - (-dL_ref))) < TOL_GRADIENT
-        assert np.max(np.abs(H_py - (-H_ref))) < TOL_HESSIAN
+        assert np.isclose(L_py, -L_ref, rtol=1e-12, atol=TOL_LOGLIK)
+        assert np.allclose(dL_py, -dL_ref, rtol=1e-12, atol=TOL_GRADIENT)
+        assert np.allclose(H_py, -H_ref, rtol=1e-12, atol=TOL_HESSIAN)
 
     def test_gradient_finite_difference(self, data):
         """Verify gradient via central finite differences."""

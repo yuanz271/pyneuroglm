@@ -201,6 +201,7 @@ def test_zscore_columns_scalar_index_and_repeated_composition():
 # ---------------------------------------------------------------------------
 
 MATLAB_DIR = Path(__file__).parent.parent / "neuroGLM"
+EXAMPLE_DIR = Path(__file__).parent.parent / "example"
 TOLERANCE_DESIGN_MATRIX = 1e-8
 
 
@@ -315,14 +316,20 @@ class TestDesignMatrixParity:
 
     @pytest.fixture
     def matlab_design_matrix(self) -> np.ndarray:
+        """Load reference MATLAB design matrix from neuroGLM/ or example/."""
         path = MATLAB_DIR / "exampleDM.mat"
+        if not path.exists():
+            path = EXAMPLE_DIR / "exampleDM.mat"
         if not path.exists():
             pytest.skip(f"MATLAB fixture not found: {path}")
         return load_matlab_design_matrix(path)
 
     @pytest.fixture
     def matlab_trial_data(self) -> dict:
+        """Load reference MATLAB trial data from neuroGLM/ or example/."""
         path = MATLAB_DIR / "exampleData.mat"
+        if not path.exists():
+            path = EXAMPLE_DIR / "exampleData.mat"
         if not path.exists():
             pytest.skip(f"MATLAB fixture not found: {path}")
         return load_matlab_trial_data(path)
@@ -333,6 +340,7 @@ class TestDesignMatrixParity:
         trial_indices = list(range(10))
         dm = build_design_matrix_like_matlab(expt)
         X_py = dm.compile_design_matrix(trial_indices)
+        assert X_py.shape == matlab_design_matrix.shape
 
     def test_design_matrix_parity_raw(self, matlab_design_matrix, matlab_trial_data):
         """Compare raw design matrix (before post-processing)."""
