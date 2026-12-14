@@ -1,7 +1,7 @@
 # PROJECT KNOWLEDGE BASE
 
-**Generated:** 2026-01-17
-**Commit:** 5e0d778
+**Updated:** 2026-12-14
+**Version:** 0.2.0
 **Branch:** main
 
 ## OVERVIEW
@@ -13,22 +13,23 @@ Python port of [neuroGLM](https://github.com/pillowlab/neuroGLM) for building GL
 ```
 pyneuroglm/
 ├── src/pyneuroglm/        # Core library
-│   ├── __init__.py        # Public API: Experiment, Trial, Variable, DesignMatrix, Covariate
+│   ├── __init__.py        # Public API: Experiment, Trial, Variable, DesignMatrix, Covariate, __version__
 │   ├── basis.py           # Temporal basis functions (raised cosine, boxcar)
-│   ├── design.py          # Design matrix construction (681 lines, largest module)
+│   ├── design.py          # Design matrix construction (largest module)
 │   ├── experiment.py      # Trial/experiment abstractions
 │   ├── util.py            # zscore helper
 │   └── regression/        # Bayesian GLM fitting (NO __init__.py - namespace pkg)
 │       ├── sklearn.py     # BayesianGLMRegressor (scikit-learn API)
-│       ├── posterior.py   # Posterior computation (poisson, bernoulli)
-│       ├── likelihood.py  # Log-likelihood functions
+│       ├── posterior.py   # Poisson MAP fitting (damped Newton-Cholesky)
+│       ├── likelihood.py  # Poisson log-likelihood functions
 │       ├── prior.py       # Prior specification (ridge, gaussian)
-│       ├── optim.py       # Objective class for optimization
-│       ├── empirical_bayes.py  # Log evidence computation
+│       ├── optim.py       # Objective cache wrapper for SciPy optimizers
+│       ├── empirical_bayes.py  # Laplace log-evidence computation
 │       └── nonlinearity.py     # exp() activation
 ├── docs/                  # Project documentation
 ├── tests/                 # Tests + MATLAB fixtures
 ├── example/               # tutorial.ipynb + MATLAB reference .mat files
+├── CHANGELOG.md           # Release history (Keep a Changelog)
 └── tutorial.md            # Walkthrough documentation
 ```
 
@@ -51,11 +52,11 @@ pyneuroglm/
 | `Experiment` | Class | experiment.py:61 | Container for trials + variable registry |
 | `Trial` | Class | experiment.py:255 | Per-trial data storage |
 | `DesignMatrix` | Class | design.py:26 | Builds feature matrices from covariates |
-| `Covariate` | Class | design.py:557 | Defines how variables map to features |
+| `Covariate` | Class | design.py:574 | Defines how variables map to features |
 | `Basis` | Dataclass | basis.py:20 | Stores basis matrix + reconstruction params |
-| `BayesianGLMRegressor` | Class | regression/sklearn.py:134 | sklearn-compatible GLM with empirical Bayes |
+| `BayesianGLMRegressor` | Class | regression/sklearn.py:79 | sklearn-compatible GLM with empirical Bayes |
 | `make_smooth_temporal_basis` | Func | basis.py:51 | Creates raised-cosine basis |
-| `conv_basis` | Func | basis.py:178 | Convolves signal with basis |
+| `conv_basis` | Func | basis.py:189 | Convolves signal with basis |
 
 ## CONVENTIONS
 
@@ -80,11 +81,12 @@ pyneuroglm/
 - Tests NOT seeded - uses `np.random.randn()` directly
 - Run: `uv run pytest` (all), `uv run pytest -q`, `uv run pytest -m "not slow"`
 
-### Branching
+### Branching & Versioning
 - **GitHub Flow**: `main` is the single long-lived branch, always deployable
 - Short-lived feature/fix branches merged via PR (e.g., `docs/...`, `fix/...`)
 - Trivial one-off changes may be pushed directly to `main`
-- Tag releases on `main` (e.g., `v0.3.0`) — no release branches
+- **Versioning**: Semantic Versioning (`MAJOR.MINOR.PATCH`) in `pyproject.toml`, mirrored in `CHANGELOG.md` and `pyneuroglm.__version__`
+- Tag releases on `main` (e.g., `v0.2.0`) — no release branches
 
 ## ANTI-PATTERNS (THIS PROJECT)
 
@@ -111,7 +113,7 @@ uv sync --group dev              # Install all dependencies
 # Test
 uv run pytest                    # Run full test suite
 uv run pytest -q                 # Quiet mode
-pytest tests/test_pyneuroglm.py::test_experiment  # Single test
+uv run pytest tests/test_experiment.py::test_experiment_binfun  # Single test
 
 # Build
 uv build                         # Create distribution
@@ -125,5 +127,5 @@ ruff format .                    # Format code
 
 - **Port of MATLAB neuroGLM**: Some naming/patterns mirror original. See `tutorial.md` for mapping.
 - **Binsize matters**: `Experiment.binfun()` converts time→bins. Ensure consistent time units.
-- **Test fixture**: `basis.npy` validates `make_nonlinear_raised_cos()` against MATLAB output. Note: `assert np.allclose(basis.B[:-1], B)` - size differs by 1.
+- **Test fixture**: `basis.npy` validates `make_nonlinear_raised_cos()` against MATLAB output with exact shape parity (`assert np.allclose(basis.B, B)`).
 - **Stale bytecode**: `__pycache__` may contain orphaned `.pyc` for deleted modules (`glm.py`, `negloglik.py`). Safe to delete `__pycache__` dirs if issues arise.

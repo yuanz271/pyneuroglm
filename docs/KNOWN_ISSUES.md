@@ -1,6 +1,6 @@
 # Known Issues
 
-Bugs identified in `src/pyneuroglm/` as of 2026-02-15. Ordered by severity.
+Bugs identified in `src/pyneuroglm/` as of 2026-12-14. All tracked issues below are fixed.
 
 ---
 
@@ -48,7 +48,7 @@ The bug is still real: the cache returns one stale value per run.
 **Fixed:** Changed `self._x = x` to `self._x = x.copy()` in `optim.py:62`.
 For a 10k-element vector, `copy()` costs ~1 µs and `np.array_equal` costs
 ~3 µs — both negligible compared to the likelihood/Hessian computation the
-cache avoids. Regression test in `tests/test_objective_cache.py`.
+cache avoids. Regression test in `tests/regression/test_optim.py`.
 
 ---
 
@@ -71,7 +71,7 @@ gets incorrect weight reconstructions.
 **Fixed:** Replaced `w * s + m` with `w / s` in `design.py:444`. This is an
 inherited bug from MATLAB neuroGLM (`+buildGLM/combineWeights.m` line 22),
 which uses the same wrong formula `w .* sigma + mu`. Regression test in
-`tests/test_pyneuroglm.py::test_combine_weights_zscore_inversion`.
+`tests/test_design.py::test_combine_weights_zscore_inversion`.
 
 ---
 
@@ -97,7 +97,7 @@ without one.
 follows sklearn convention where all linear estimators set `intercept_`
 (to `0.0` when disabled) but only those with `fit_intercept=True` actually
 model an intercept. Regression test in
-`tests/test_pyneuroglm.py::test_log_evidence_scorer_respects_fit_intercept`.
+`tests/regression/test_sklearn.py::test_log_evidence_scorer_respects_fit_intercept`.
 
 ---
 
@@ -115,7 +115,7 @@ always passes `label` to `constant_stim()`. When a user provides a different
 
 **Fixed:** Changed `constant_stim(label, binfun)` to
 `constant_stim(stim_label, binfun)` in `design.py:170`. Regression test in
-`tests/test_pyneuroglm.py::test_add_covariate_constant_uses_stim_label`.
+`tests/test_design.py::test_add_covariate_constant_uses_stim_label`.
 
 ---
 
@@ -135,7 +135,7 @@ unusable — it always crashes if any trial is excluded.
 `np.zeros((n_bins, self.edim))` and column-index assignment, matching the
 MATLAB `compileSparseDesignMatrix.m` approach. Excluded covariates leave
 their columns as zeros. Regression test in
-`tests/test_pyneuroglm.py::test_compile_design_matrix_with_condition`.
+`tests/test_design.py::test_compile_design_matrix_with_condition`.
 
 ---
 
@@ -155,7 +155,7 @@ index reaches `coo_matrix`, scipy raises
 
 **Fixed:** Changed `bidx = bt < n_bins` to `bidx = (bt >= 0) & (bt < n_bins)`
 in `basis.py:243`. Regression test in
-`tests/test_pyneuroglm.py::test_delta_stim_filters_negative_indices`.
+`tests/test_basis.py::test_delta_stim_filters_negative_indices`.
 
 ---
 
@@ -239,8 +239,10 @@ evaluation and cross-validation.
 exact bin boundaries, `add_covariate_spike` (with lag-1 offset) leaked the
 target spike into the same response bin.
 
-**Fixed:** `get_binned_spike` now bins spikes with `experiment.binfun` so
-response counts and spike covariates share identical bin boundaries.
+**Fixed:** Unified spike binning via `DesignMatrix._bin_trial_spikes` (backed by
+`experiment.binfun`) for both `add_covariate_spike` and `get_binned_spike`, and
+removed the stale `_time2bin` helper. Regression test in
+`tests/test_design.py::test_spike_history_strictly_causal_on_bin_boundaries`.
 
 ---
 

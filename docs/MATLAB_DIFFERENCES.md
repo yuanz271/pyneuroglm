@@ -21,7 +21,7 @@ This document enumerates those differences explicitly.
 
 **Not implemented:**
 - Full feature parity with MATLAB neuroGLM (see details below)
-- Bernoulli GLM fitting (posterior stub is not implemented)
+- Bernoulli GLM fitting
 
 ---
 
@@ -262,7 +262,7 @@ MATLAB implementation is more optimized for:
 
 The following parity tests have been implemented:
 
-- [x] Design matrix parity (`test_design_matrix_parity.py`)
+- [x] Design matrix parity (`tests/test_design.py`)
 - [x] Poisson likelihood parity (log-lik, gradient, Hessian)
 - [x] Ridge prior parity
 - [x] MAP regression parity
@@ -287,7 +287,7 @@ MAP parity is validated using a MATLAB fixture (`exampleMAP.mat`) when it is ava
 **Optimizer note:** MATLAB typically uses `fminunc` (quasi-Newton). Python uses damped Newton-Cholesky with analytical gradient and Hessian, which converges quadratically to tight gradient tolerances.
 
 **Test coverage:**
-- `test_map_parity_with_matlab` in `tests/test_poisson_likelihood_parity.py`
+- `test_map_parity_with_matlab` in `tests/regression/test_sklearn.py`
 - Skips automatically if `exampleMAP.mat` is not present
 
 ## 12. Planned Improvements
@@ -310,5 +310,3 @@ Contributions toward MATLAB parity are welcome. Priority areas:
 1. Sparse matrix support
 2. Structured priors
 3. Parity test infrastructure
-
-See the main README for contribution guidelines.

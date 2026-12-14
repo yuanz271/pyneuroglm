@@ -173,6 +173,8 @@ After fitting, the model provides:
 - `model.coef_` and `model.intercept_` -- MAP weight estimates
 - `model.coef_std_` and `model.intercept_std_` -- marginal posterior standard deviations (Laplace approximation)
 - `model.hessian_inv_` -- full approximate posterior covariance matrix (includes intercept dimension)
+- `model.log_evidence_` (and `model.log_evidence(X_train, y_train)`) -- Laplace log marginal likelihood on training data for Empirical Bayes hyperparameter selection
+- `model.score(X_test, y_test)` -- predictive Poisson log-likelihood for held-out evaluation and cross-validation
 
 ## Reconstructing weights per covariate
 
