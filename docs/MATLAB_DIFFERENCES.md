@@ -284,7 +284,7 @@ MAP parity is validated using a MATLAB fixture (`exampleMAP.mat`) when it is ava
 2. Same ridge prior construction: `Cinv[0,0]=0` (no intercept regularization)
 3. Same optimum: MATLAB and Python reach the same objective value within tolerance
 
-**Optimizer note:** MATLAB typically uses `fminunc` (quasi-Newton). Python uses `scipy.optimize` with `trust-ncg`, which can converge to a tighter gradient tolerance.
+**Optimizer note:** MATLAB typically uses `fminunc` (quasi-Newton). Python uses damped Newton-Cholesky with analytical gradient and Hessian, which converges quadratically to tight gradient tolerances.
 
 **Test coverage:**
 - `test_map_parity_with_matlab` in `tests/test_poisson_likelihood_parity.py`

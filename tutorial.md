@@ -167,7 +167,7 @@ model.fit(X, y)
 y_pred = model.predict(X)
 ```
 
-The `alpha` parameter controls prior strength (higher values shrink weights toward zero). The optimizer uses analytical gradient and Hessian via `trust-ncg`, matching the MATLAB `fminunc` trust-region approach.
+The `alpha` parameter controls prior strength (higher values shrink weights toward zero). The optimizer uses analytical gradient and Hessian via damped Newton-Cholesky.
 
 After fitting, the model provides:
 - `model.coef_` and `model.intercept_` -- MAP weight estimates

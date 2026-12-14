@@ -2,7 +2,7 @@
 Posterior objectives and fitting routines.
 
 Provides helpers to compose log-likelihoods with Gaussian priors and
-fit GLMs via trust-region Newton-CG (``trust-ncg``), returning MAP weights
+fit GLMs via damped Newton-Cholesky optimization, returning MAP weights
 and Laplace posterior uncertainty.
 """
 
@@ -12,7 +12,6 @@ import warnings
 
 import numpy as np
 from scipy.linalg import cho_factor, cho_solve
-from scipy.optimize import minimize
 from . import nonlinearity, likelihood, prior, optim
 
 
@@ -210,6 +209,104 @@ def initialize_zero(X, y, Cinv, cvfolds=None, bias=True, nlin=None):
     return w
 
 
+def _newton_cholesky(
+    obj: optim.Objective,
+    w0: np.ndarray,
+    args: tuple,
+    gtol: float = 1e-6,
+    max_iter: int = 100,
+) -> tuple[np.ndarray, bool]:
+    """
+    Minimize a smooth convex objective using damped Newton-Cholesky.
+
+    Solves :math:`H p = -g` via Cholesky factorization with Levenberg-Marquardt
+    damping if :math:`H` is not positive definite, followed by Armijo
+    backtracking line search.
+
+    Parameters
+    ----------
+    obj : optim.Objective
+        Objective wrapper returning value, gradient, and Hessian.
+    w0 : numpy.ndarray of shape (p,)
+        Initial parameter vector.
+    args : tuple
+        Extra positional arguments forwarded to `obj`.
+    gtol : float, default=1e-6
+        Infinity-norm gradient convergence tolerance.
+    max_iter : int, default=100
+        Maximum number of Newton iterations.
+
+    Returns
+    -------
+    w : numpy.ndarray of shape (p,)
+        Optimized parameter vector.
+    converged : bool
+        Whether the optimality criteria were satisfied.
+    """
+    w = np.asarray(w0, dtype=float).copy()
+    p_dim = w.shape[0]
+    eye = np.eye(p_dim)
+    c1 = 1e-4
+
+    for _ in range(max_iter):
+        f = float(obj.function(w, *args))
+        g = np.asarray(obj.gradient(w, *args), dtype=float)
+        H = np.asarray(obj.hessian(w, *args), dtype=float)
+
+        g_inf = float(np.max(np.abs(g))) if p_dim > 0 else 0.0
+        if g_inf <= gtol:
+            return w, True
+
+        H_sym = 0.5 * (H + H.T)
+        # Solve H p = -g via Cholesky; add adaptive diagonal damping if H is not SPD
+        p = None
+        try:
+            c, lower = cho_factor(H_sym)
+            p = cho_solve((c, lower), -g)
+        except np.linalg.LinAlgError:
+            diag_scale = max(float(np.max(np.abs(np.diag(H_sym)))), 1.0)
+            reg = 1e-8 * diag_scale
+            for _ in range(12):
+                try:
+                    c, lower = cho_factor(H_sym + reg * eye)
+                    p = cho_solve((c, lower), -g)
+                    break
+                except np.linalg.LinAlgError:
+                    reg *= 10.0
+
+        if p is None or not np.all(np.isfinite(p)):
+            p = -g
+
+        g_dot_p = float(np.dot(g, p))
+        if g_dot_p >= 0.0:
+            p = -g
+            g_dot_p = -float(np.dot(g, g))
+
+        newton_dec = 0.5 * (-g_dot_p)
+        f_scale = max(1.0, abs(f))
+
+        # Armijo backtracking line search
+        step = 1.0
+        accepted = False
+        while step >= 1e-12:
+            w_new = w + step * p
+            f_new = float(obj.function(w_new, *args))
+            if np.isfinite(f_new) and f_new <= f + c1 * step * g_dot_p:
+                w = w_new
+                accepted = True
+                break
+            step *= 0.5
+
+        if not accepted:
+            # At float64 precision floor where f(w) - f(w + step*p) cannot be resolved
+            if newton_dec <= 1e-11 * f_scale or g_inf <= 1e-5:
+                return w, True
+            return w, False
+
+    g_final = np.asarray(obj.gradient(w, *args), dtype=float)
+    return w, bool(p_dim == 0 or np.max(np.abs(g_final)) <= gtol)
+
+
 def get_posterior_weights(
     X,
     y,
@@ -275,18 +372,9 @@ def get_posterior_weights(
             has_bias = X.shape[1] > 0 and bool(np.all(X[:, 0] == 1.0))
             w0 = initialize_zero(X, y, Cinv, cvfolds, bias=has_bias, nlin=fallback_nlin)
 
-        opt: Any = minimize(
-            obj.function,
-            w0,
-            args,
-            method="trust-ncg",
-            jac=obj.gradient,
-            hess=obj.hessian,
-            options={"gtol": 1e-6},
-        )
-        if not opt.success:
-            warnings.warn("Optimization not succeed")
-        w = opt.x
+        w, converged = _newton_cholesky(obj, w0, args, gtol=1e-6)
+        if not converged:
+            warnings.warn("Optimization did not converge")
         H: Any = obj.hessian(w, *args)  # negative Hessian
         H_sym = 0.5 * (H + H.T)
         try:

@@ -114,7 +114,7 @@ def log_evidence_scorer(estimator, X, y):
 
 
 class BayesianGLMRegressor(RegressorMixin, BaseEstimator):
-    """
+    r"""
     Bayesian Generalized Linear Model Regressor using MAP estimation.
 
     This class wraps the `get_posterior_weights` function to provide a
@@ -125,7 +125,11 @@ class BayesianGLMRegressor(RegressorMixin, BaseEstimator):
     ----------
     alpha : float, default=1.0
         Regularization strength for the ridge (L2) prior. Higher values
-        specify stronger regularization.
+        specify stronger regularization. Because this estimator optimizes the
+        unaveraged Bayesian negative log-posterior
+        :math:`-\sum_i \log p(y_i \mid x_i, w) + \tfrac{\alpha}{2}\|w\|_2^2`,
+        ``BayesianGLMRegressor(alpha=a)`` corresponds to
+        ``sklearn.linear_model.PoissonRegressor(alpha=a / n_samples)``.
     dist : {'poisson'}, default='poisson'
         Distribution family for the GLM. Currently only 'poisson' is supported.
     fit_intercept : bool, default=True
