@@ -59,10 +59,11 @@ which is negative semidefinite (concave log-likelihood).
 
 ## Gaussian prior
 
-A zero-mean Gaussian prior with inverse covariance (precision) matrix \(C^{-1}\) gives
+A zero-mean Gaussian prior with symmetric positive definite precision (inverse
+covariance) matrix \(C^{-1}\) has log-density
 
 \[
-P(w) = -\tfrac{1}{2}\,w^\top C^{-1} w,
+P(w) = -\tfrac{1}{2}\,w^\top C^{-1} w + \tfrac{1}{2}\log\left|C^{-1}\right| - \tfrac{d}{2}\log(2\pi),
 \qquad
 \nabla_w P = -C^{-1} w,
 \qquad
@@ -70,9 +71,20 @@ P(w) = -\tfrac{1}{2}\,w^\top C^{-1} w,
 \]
 
 For a ridge prior, \(C^{-1} = \alpha I\). The intercept is typically excluded from
-penalisation by setting the corresponding diagonal entry to zero.
+penalisation by setting the corresponding diagonal entry to zero, corresponding to an
+improper flat prior on the intercept. In that partially improper case, the
+hyperparameter-dependent normalising term is the pseudo-log-determinant over the
+penalised (strictly positive eigenvalue) subspace:
 
-This matches the implementation in `pyneuroglm.regression.prior`.
+\[
+\tfrac{1}{2}\log\left|C^{-1}\right|_+ = \tfrac{1}{2}\sum_{\lambda_i(C^{-1}) > 0} \log \lambda_i.
+\]
+
+For a ridge prior with an unpenalised intercept and \(p\) penalised features,
+\(\tfrac{1}{2}\log|C^{-1}|_+ = \tfrac{p}{2}\log\alpha\).
+
+This matches the implementation in `pyneuroglm.regression.prior` (which omits only the
+hyperparameter-independent \(-\tfrac{k}{2}\log(2\pi)\) constant).
 
 ## MAP objective
 
@@ -89,10 +101,14 @@ log-posterior \(-L(w) - P(w)\). At the optimum the gradient vanishes:
 \nabla_w L(\hat{w}) + \nabla_w P(\hat{w}) = 0.
 \]
 
+Note that \(\tfrac{1}{2}\log|C^{-1}|_+\) does not depend on \(w\), so it does not affect
+\(\hat{w}\), \(\nabla_w P\), or \(\nabla_w^2 P\), but it **is** essential when comparing
+hyperparameters via the marginal likelihood.
+
 ## Laplace approximation
 
 The posterior covariance is approximated by the inverse of the negative Hessian of the
-log-posterior evaluated at the MAP:
+log-posterior evaluated at the MAP estimate \(\hat{w}\):
 
 \[
 \Sigma_{\mathrm{post}} \approx \left[-\nabla_w^2 L(\hat{w}) - \nabla_w^2 P(\hat{w})\right]^{-1}.
@@ -100,14 +116,26 @@ log-posterior evaluated at the MAP:
 
 Marginal standard deviations are \(\sqrt{\mathrm{diag}(\Sigma_{\mathrm{post}})}\).
 
-The Laplace approximation to the log marginal likelihood (log evidence) is
+Expanding \(L(w) + \log p(w \mid \alpha)\) to second order around the training-data MAP
+estimate \(\hat{w}\) yields the Laplace approximation to the log marginal likelihood
+(log evidence):
 
 \[
-\log p(y) \approx L(\hat{w}) + P(\hat{w}) - \tfrac{1}{2}\log\left|\Sigma_{\mathrm{post}}^{-1}\right|.
+\log p(y \mid \alpha)
+\approx L(\hat{w}) - \tfrac{1}{2}\,\hat{w}^\top C^{-1}\hat{w}
++ \tfrac{1}{2}\log\left|C^{-1}\right|_+
+- \tfrac{1}{2}\log\left|\Sigma_{\mathrm{post}}^{-1}\right|
 \]
 
-The normalising constant \(\tfrac{d}{2}\log(2\pi)\) is omitted since it is independent
-of the hyperparameters and cancels during model comparison.
+(up to constants independent of \(\alpha\), such as \(\tfrac{d - k}{2}\log(2\pi)\) when
+\(k\) of \(d\) parameters are penalised). For a fully proper prior (\(k = d\)), the
+\(-\tfrac{d}{2}\log(2\pi)\) from the prior cancels with the \(+\tfrac{d}{2}\log(2\pi)\)
+from the Gaussian integral; for an unpenalised intercept (\(k = d - 1\)), this yields the
+restricted (REML-style) Laplace log-evidence.
+
+Because the expansion drops the first-order term using
+\(\nabla_w L(\hat{w}) + \nabla_w P(\hat{w}) = 0\), this approximation is valid only when
+evaluated on the **same training data** used to compute \(\hat{w}\).
 
 This is used for hyperparameter selection (e.g., choosing \(\alpha\)).
 

@@ -86,3 +86,22 @@ def test_optimizer_convergence():
 
     assert result.success
     np.testing.assert_allclose(result.x, [1.0, 1.0], atol=1e-5)
+
+
+def test_cache_invalidates_on_different_args():
+    """Cache must recompute when extra *args objects change at the same x."""
+    call_count = 0
+
+    def scaled_quad(x, scale):
+        nonlocal call_count
+        call_count += 1
+        return float(scale * np.sum(x**2)), 2 * scale * x, 2 * scale * np.eye(len(x))
+
+    obj = Objective(scaled_quad)
+    x = np.array([1.0, 2.0])
+    s1 = np.array(1.0)
+    s2 = np.array(3.0)
+
+    assert obj.function(x, s1) == 5.0
+    assert obj.function(x, s2) == 15.0
+    assert call_count == 2

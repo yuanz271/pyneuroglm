@@ -203,7 +203,7 @@ class DesignMatrix:
             **kwargs,
         )
 
-    def add_covariate_spike(self, label, stim_label, description=None, basis=None):
+    def add_covariate_spike(self, label, stim_label, description=None, basis=None, offset=None):
         """
         Add a spike covariate with a default or provided basis.
 
@@ -217,30 +217,38 @@ class DesignMatrix:
             Description of the covariate.
         basis : Basis or None, optional
             Basis object for the spike covariate, or None for default.
+        offset : float or None, optional
+            Causal lag offset in experiment time units. Defaults to one time bin
+            (``experiment.binsize``) to exclude instantaneous self-coupling.
 
         Returns
         -------
         None
+
+        Raises
+        ------
+        ValueError
+            If `offset` is not strictly positive.
         """
         if basis is None:
+            binsize_ms = self.experiment.time_unit_to_ms_ratio * self.experiment.binsize
             basis = make_nonlinear_raised_cos(
                 10,
-                self.experiment.time_unit_to_ms_ratio * self.experiment.binsize,
+                binsize_ms,
                 (0.0, 100.0),
-                1.0,
+                max(1.0, binsize_ms),
             )
 
-        offset = basis.kwargs["nl_offset_in_ms"] / self.experiment.time_unit_to_ms_ratio
-        assert (
-            offset > 0
-        ), "offset must be greater than 0"  # make sure causal. no instantaneous interaction
-        binfun = self.experiment.binfun
+        if offset is None:
+            offset = self.experiment.binsize
+        if offset <= 0:
+            raise ValueError(f"offset must be greater than 0, got {offset}.")
 
         covar = Covariate(
             self,
             label,
             description,
-            lambda trial: delta_stim(binfun(trial[stim_label]), binfun(trial.duration, True)),
+            lambda trial: self._bin_trial_spikes(trial, stim_label)[:, None],
             basis,
             offset,
         )
@@ -343,6 +351,18 @@ class DesignMatrix:
         trials = self._filter_trials(trial_indices)
         return np.concatenate([trial[label] for trial in trials])
 
+    def _bin_trial_spikes(self, trial, label) -> NDArray:
+        """Bin a single trial's spike times onto the experiment bin lattice."""
+        expt = self.experiment
+        n_bins = expt.binfun(trial.duration, True)
+        sp = np.asarray(trial[label], dtype=float).ravel()
+        sp = sp[(sp >= 0.0) & (sp <= trial.duration)]
+        if sp.size == 0:
+            return np.zeros(n_bins, dtype=float)
+        idx = np.asarray(expt.binfun(sp, False), dtype=int)
+        idx = idx[(idx >= 0) & (idx < n_bins)]
+        return np.bincount(idx, minlength=n_bins).astype(float)
+
     def get_binned_spike(self, label, trial_indices=None, concat=True) -> NDArray:
         """
         Get binned spike counts for a label across selected trials.
@@ -367,15 +387,7 @@ class DesignMatrix:
         implementation always concatenates per-trial results.
         """
         trials = self._filter_trials(trial_indices)
-        expt = self.experiment
-
-        s = [
-            _time2bin(trial[label], binwidth=expt.binsize, start=0, stop=trial.duration)
-            for trial in trials
-        ]
-        s = np.concatenate(s)
-
-        return s
+        return np.concatenate([self._bin_trial_spikes(trial, label) for trial in trials])
 
     def compile_design_matrix(self, trial_indices=None) -> NDArray:
         """
@@ -423,6 +435,7 @@ class DesignMatrix:
             X.append(Xt)
 
         self._X = np.vstack(X)
+        self.zstats = {}
 
         return self._X
 
@@ -490,7 +503,8 @@ class DesignMatrix:
                 else:
                     tr = basis.tr
 
-                tr = np.tile(tr[:, None] * binsize + covar.offset, (1, sdim))
+                actual_offset = ceil(covar.offset / binsize) * binsize
+                tr = np.tile(tr[:, None] * binsize + actual_offset, (1, sdim))
 
             return {"label": covar.label, "tr": tr, "data": wout}
 
@@ -539,21 +553,21 @@ class DesignMatrix:
         -------
         None
         """
-        X = self.X
+        X = self.X.copy()
+        col_idx = np.arange(X.shape[1]) if column_indices is None else np.atleast_1d(column_indices)
+        m = self.zstats["m"].copy() if self.zstats else np.zeros((1, X.shape[1]))
+        s = self.zstats["s"].copy() if self.zstats else np.ones((1, X.shape[1]))
 
-        if column_indices is None:
-            X, m, s = zscore(X)
-        else:
-            Z, mm, ss = zscore(X[:, column_indices])
-            m = np.zeros((1, X.shape[1]))
-            s = np.ones((1, X.shape[1]))
-            m[:, column_indices] = mm
-            s[:, column_indices] = ss
-            X[:, column_indices] = Z
+        if self.zstats and (np.any(m[:, col_idx] != 0.0) or np.any(s[:, col_idx] != 1.0)):
+            warnings.warn("Some specified columns have already been z-scored; composing zstats.")
+
+        Z, mm, ss = zscore(X[:, col_idx])
+        m[:, col_idx] += s[:, col_idx] * mm
+        s[:, col_idx] *= ss
+        X[:, col_idx] = Z
 
         self._X = X
-        self.zstats["m"] = m
-        self.zstats["s"] = s
+        self.zstats = {"m": m, "s": s}
 
 
 @dataclass
@@ -618,34 +632,6 @@ class Covariate:
         else:
             edim = self.basis.edim * sdim
         self.edim = edim
-
-
-def _time2bin(timing, binwidth, start, stop):
-    """
-    Bin event times into a histogram.
-
-    Parameters
-    ----------
-    timing : array-like
-        Array of event times.
-    binwidth : float
-        Width of each bin.
-    start : float
-        Start time of the first bin.
-    stop : float
-        End time of the last bin.
-
-    Returns
-    -------
-    numpy.ndarray
-        Array of binned event counts.
-    """
-    duration = stop - start
-    n_bins = ceil(duration / binwidth)
-    bin_edges = start + np.arange(n_bins + 1) * binwidth  # add the last bin edge
-    s = np.histogram(timing, bins=bin_edges)[0]
-    s = s.astype(float)
-    return s
 
 
 def raw_stim(label):

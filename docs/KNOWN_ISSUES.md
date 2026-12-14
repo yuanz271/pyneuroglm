@@ -16,6 +16,12 @@ Bugs identified in `src/pyneuroglm/` as of 2026-02-15. Ordered by severity.
 | 6 | FIXED | `basis.py` | 243 | `delta_stim` doesn't filter negative bin indices |
 | 7 | FIXED | `regression/prior.py` | 45 | `ridge_Cinv` docstring claims wrong return shape |
 | 8 | FIXED | `regression/posterior.py` | 165 | `initialize_zero` sets intercept to `mean(y)` not `log(mean(y))` |
+| 9 | FIXED | `regression/prior.py`, `regression/empirical_bayes.py` | 79, 45 | Laplace `log_evidence` omitted $+\tfrac{1}{2}\log\|C^{-1}\|_+$ prior normalization |
+| 10 | FIXED | `regression/sklearn.py` | 344 | `BayesianGLMRegressor.score` evaluated training-only Laplace evidence on held-out test data |
+| 11 | FIXED | `design.py` | 373 | Spike binning mismatch (`binfun` vs `_time2bin`) caused lag-1 causality leakage on bin boundaries |
+| 12 | FIXED | `basis.py` | 399–405 | `make_nonlinear_raised_cos` mixed bin and ms units when `binsize_in_ms != 1` and shifted `centers` by `+nl_offset_in_ms` |
+| 13 | FIXED | `regression/likelihood.py` | 55, 68 | Poisson Hessian overflowed to `NaN` at $\eta > 355$, flipped sign at $\eta < -372$, and suffered cancellation |
+| 14 | FIXED | `regression/posterior.py`, `regression/sklearn.py` | 166, 276 | `initialize_lstsq` overflowed on large counts; `initialize_zero` ignored `fit_intercept=False` and `mean(y) == 0` |
 
 ---
 
@@ -189,4 +195,92 @@ convergence may be slower.
 when `initialize='zero'` and `dist='poisson'`. This keeps `initialize_zero`
 distribution-agnostic while ensuring the correct link-function inversion at
 the call site. Regression test in
-`tests/test_pyneuroglm.py::test_initialize_zero_poisson_uses_log`.
+`tests/regression/test_sklearn.py::test_initialize_zero_poisson_uses_log`.
+
+---
+
+### 9. Laplace `log_evidence` omitted $+\tfrac{1}{2}\log|C^{-1}|_+$ prior normalization
+
+**Location:** `src/pyneuroglm/regression/prior.py`, `src/pyneuroglm/regression/empirical_bayes.py`
+
+`gaussian_zero_mean_inv` returned only $-\tfrac{1}{2}w^\top C^{-1}w$, omitting
+the hyperparameter-dependent normalizing term $+\tfrac{1}{2}\log|C^{-1}|_+$
+($\tfrac{p}{2}\log\alpha$ for ridge). As a result, `log_evidence` was
+monotonically decreasing in $\alpha$ and always preferred $\alpha \to 0$.
+
+**Fixed:** `gaussian_zero_mean_inv` now includes $+\tfrac{1}{2}\log|C^{-1}|_+$
+by default (`include_logdet=True`), using the pseudo-determinant over positive
+eigenvalues so an unpenalized intercept (`Cinv[0, 0] == 0`) is handled cleanly.
+`log_evidence` also uses Cholesky factorization to verify strict positive
+definiteness of the negative Hessian.
+
+---
+
+### 10. `BayesianGLMRegressor.score` evaluated Laplace evidence on held-out data
+
+**Location:** `src/pyneuroglm/regression/sklearn.py`
+
+Laplace log-evidence requires $\nabla L(\hat{w}) + \nabla P(\hat{w}) = 0$, which
+holds only on the training data used to fit $\hat{w}$.
+
+**Fixed:** `BayesianGLMRegressor.fit` now computes and stores training-data
+`self.log_evidence_` (and exposes `model.log_evidence(X_train, y_train)`), while
+`score(X, y)` returns predictive Poisson log-likelihood valid for held-out
+evaluation and cross-validation.
+
+---
+
+### 11. Spike binning mismatch (`binfun` vs `_time2bin`) caused lag-1 causality leakage
+
+**Location:** `src/pyneuroglm/design.py`
+
+`Experiment.binfun` uses right-closed intervals `((k-1)*dt, k*dt]` while
+`_time2bin` (`np.histogram`) used left-closed `[k*dt, (k+1)*dt)`. For spikes on
+exact bin boundaries, `add_covariate_spike` (with lag-1 offset) leaked the
+target spike into the same response bin.
+
+**Fixed:** `get_binned_spike` now bins spikes with `experiment.binfun` so
+response counts and spike covariates share identical bin boundaries.
+
+---
+
+### 12. `make_nonlinear_raised_cos` unit mismatch and shifted `centers`
+
+**Location:** `src/pyneuroglm/basis.py`
+
+`iht` was divided by `binsize_in_ms` before evaluating
+`phi = nlin(iht + nl_offset_in_ms)`, mixing bin indices with milliseconds when
+`binsize_in_ms != 1`, and `ihctrs = invnl(ctrs)` omitted `- nl_offset_in_ms`.
+
+**Fixed:** `phi` is now evaluated on `iht_ms = iht * binsize_in_ms`, `ihctrs`
+subtracts `nl_offset_in_ms`, and the lattice length matches MATLAB's `0:dt:mxt`
+without an extra trailing bin.
+
+---
+
+### 13. Numerical instability in `likelihood.poisson`
+
+**Location:** `src/pyneuroglm/regression/likelihood.py`
+
+Computing `np.square(dlam) / lam` caused overflow to `NaN` at $\eta > 355$,
+Hessian sign flips at $\eta < -372$, and catastrophic cancellation for small
+rates.
+
+**Fixed:** Added an exact canonical exponential-link fast path
+(`L = y @ eta - sum(lam)`, `dL = X.T @ (y - lam)`, `ddL = -(X.T * lam) @ X`) and
+rewrote the general-link Hessian using `np.square(dlam / lam)` and BLAS matrix
+multiplication.
+
+---
+
+### 14. Initialization and covariance inversion edge cases
+
+**Location:** `src/pyneuroglm/regression/posterior.py`, `src/pyneuroglm/regression/sklearn.py`
+
+`initialize_lstsq` could overflow `exp(X @ w0)` on large counts;
+`initialize_zero` failed on `mean(y) == 0` and overwrote feature `0` when
+`fit_intercept=False`; `np.linalg.inv(H)` did not guarantee SPD covariance.
+
+**Fixed:** Added a finite-objective fallback in `get_posterior_weights`, guarded
+`mean(y) <= 0`, forwarded `bias=self.fit_intercept` without mutating
+`init_kwargs`, and switched covariance inversion to Cholesky factorization.
