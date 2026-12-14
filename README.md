@@ -43,7 +43,13 @@ design_matrix = conv_basis(trial["spikes"][:, None], basis, offset=5)
 # design_matrix has shape (n_bins, basis.edim)
 ```
 
-Explore the [`tutorial.md`](./tutorial.md) notebook-style walkthrough and the `example/` directory for MATLAB reference data and outputs.
+## Documentation
+
+- [`tutorial.md`](./tutorial.md) — walkthrough of experiments, design matrices, and Bayesian GLM fitting.
+- [`example/tutorial.ipynb`](./example/tutorial.ipynb) — end-to-end executable notebook using MATLAB reference data.
+- [`docs/MATLAB_DIFFERENCES.md`](./docs/MATLAB_DIFFERENCES.md) — MATLAB `neuroGLM` symbol mapping, verified numerical parity, and intentional differences.
+- [`docs/regression/poisson_likelihood_derivation.md`](./docs/regression/poisson_likelihood_derivation.md) — Poisson GLM gradient, Hessian, and Laplace evidence derivations.
+- [`CHANGELOG.md`](./CHANGELOG.md) — release history.
 
 ## License
 
