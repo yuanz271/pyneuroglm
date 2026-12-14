@@ -231,11 +231,12 @@ class DesignMatrix:
             If `offset` is not strictly positive.
         """
         if basis is None:
+            binsize_ms = self.experiment.time_unit_to_ms_ratio * self.experiment.binsize
             basis = make_nonlinear_raised_cos(
                 10,
-                self.experiment.time_unit_to_ms_ratio * self.experiment.binsize,
+                binsize_ms,
                 (0.0, 100.0),
-                1.0,
+                max(1.0, binsize_ms),
             )
 
         if offset is None:
@@ -559,32 +560,36 @@ class DesignMatrix:
         """
         X = self.X
 
+        if self.zstats:
+            m = self.zstats["m"].copy()
+            s = self.zstats["s"].copy()
+        else:
+            m = np.zeros((1, X.shape[1]))
+            s = np.ones((1, X.shape[1]))
+
         if column_indices is None:
             if self.zstats:
                 warnings.warn(
-                    "Design matrix columns have already been z-scored; overwriting zstats."
+                    "Design matrix columns have already been z-scored; composing zstats."
                 )
-            X, m, s = zscore(X)
-            self._X = X
-            self.zstats["m"] = m
-            self.zstats["s"] = s
+            Z, mm, ss = zscore(X)
+            m = m + s * mm
+            s = s * ss
+            self._X = Z
         else:
-            col_idx = np.asarray(column_indices)
-            if self.zstats:
-                m = self.zstats["m"].copy()
-                s = self.zstats["s"].copy()
-                if np.any(m[:, col_idx] != 0.0) or np.any(s[:, col_idx] != 1.0):
-                    warnings.warn("Some specified columns have already been z-scored.")
-            else:
-                m = np.zeros((1, X.shape[1]))
-                s = np.ones((1, X.shape[1]))
+            col_idx = np.atleast_1d(column_indices)
+            if self.zstats and (np.any(m[:, col_idx] != 0.0) or np.any(s[:, col_idx] != 1.0)):
+                warnings.warn(
+                    "Some specified columns have already been z-scored; composing zstats."
+                )
             Z, mm, ss = zscore(X[:, col_idx])
-            m[:, col_idx] = mm
-            s[:, col_idx] = ss
+            m[:, col_idx] = m[:, col_idx] + s[:, col_idx] * mm
+            s[:, col_idx] = s[:, col_idx] * ss
             X[:, col_idx] = Z
             self._X = X
-            self.zstats["m"] = m
-            self.zstats["s"] = s
+
+        self.zstats["m"] = m
+        self.zstats["s"] = s
 
 
 @dataclass
@@ -649,34 +654,6 @@ class Covariate:
         else:
             edim = self.basis.edim * sdim
         self.edim = edim
-
-
-def _time2bin(timing, binwidth, start, stop):
-    """
-    Bin event times into a histogram.
-
-    Parameters
-    ----------
-    timing : array-like
-        Array of event times.
-    binwidth : float
-        Width of each bin.
-    start : float
-        Start time of the first bin.
-    stop : float
-        End time of the last bin.
-
-    Returns
-    -------
-    numpy.ndarray
-        Array of binned event counts.
-    """
-    duration = stop - start
-    n_bins = ceil(duration / binwidth)
-    bin_edges = start + np.arange(n_bins + 1) * binwidth  # add the last bin edge
-    s = np.histogram(timing, bins=bin_edges)[0]
-    s = s.astype(float)
-    return s
 
 
 def raw_stim(label):

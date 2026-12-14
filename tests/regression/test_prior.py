@@ -67,3 +67,19 @@ def test_gaussian_prior_rejects_indefinite_cinv():
     Cinv = np.diag([1.0, -2.0])
     with pytest.raises(ValueError, match="positive semidefinite"):
         gaussian_zero_mean_inv(w, Cinv)
+
+    # Even tiny negative-definite precision matrices must be rejected
+    with pytest.raises(ValueError, match="positive semidefinite"):
+        gaussian_zero_mean_inv(np.zeros(5), -1e-16 * np.eye(5))
+
+
+def test_gaussian_prior_tiny_alpha_continuity():
+    """Very small positive alpha must keep +0.5*p*log(alpha) without jumping to 0."""
+    w = np.zeros(5)
+    for alpha in [1e-14, 1e-16, 1e-30]:
+        P, _, _ = gaussian_zero_mean_inv(w, alpha * np.eye(5))
+        assert np.isclose(P, 0.5 * 5 * np.log(alpha), rtol=1e-12)
+
+    # Zero precision matrix adds 0.0 log-determinant
+    P_zero, _, _ = gaussian_zero_mean_inv(w, np.zeros((5, 5)))
+    assert P_zero == 0.0

@@ -118,7 +118,7 @@ def gaussian_zero_mean_inv(w, Cinv, include_logdet=True):
     if include_logdet and Cinv.shape[0] > 0:
         Cinv_sym = 0.5 * (Cinv + Cinv.T)
         eigvals = np.linalg.eigvalsh(Cinv_sym)
-        scale = max(float(np.max(np.abs(eigvals))), 1.0)
+        scale = float(np.max(np.abs(eigvals)))
         tol = max(Cinv.shape) * np.finfo(float).eps * scale
         if np.any(eigvals < -tol):
             raise ValueError("Precision matrix Cinv must be positive semidefinite.")

@@ -114,6 +114,8 @@ def test_spike_history_strictly_causal_on_bin_boundaries():
     for b in spike_bins:
         assert X[b, 0] == 0.0
         assert X[b + 1, 0] == 1.0
+    # Default spike basis at binsize=10 ms must have no identically-zero basis columns
+    assert np.all(dm.covariates["hist"].basis.B.max(axis=0) > 0.4)
 
 
 def test_add_covariate_spike_accepts_custom_basis():
@@ -159,6 +161,39 @@ def test_zscore_constant_column_and_recompile_resets_zstats():
     assert dm.zstats == {}
     ws = dm.combine_weights(np.array([1.0, 2.0]))
     np.testing.assert_array_equal(ws["var_sig"]["data"], np.array([2.0]))
+
+
+def test_zscore_columns_scalar_index_and_repeated_composition():
+    """zscore_columns handles scalar column index and composes stats accurately if called twice."""
+    expt = Experiment(time_unit="ms", binsize=10, eid=1)
+    expt.register_continuous("a", "Signal A")
+    expt.register_continuous("b", "Signal B")
+
+    n_bins = expt.binfun(300, True)
+    trial = Trial(tid=0, duration=300)
+    rng = np.random.default_rng(5)
+    trial["a"] = rng.standard_normal(n_bins) * 4.0 + 7.0
+    trial["b"] = rng.standard_normal(n_bins) * 2.5 - 3.0
+    expt.add_trial(trial)
+
+    dm = DesignMatrix(expt)
+    dm.add_covariate_raw("a")
+    dm.add_covariate_raw("b")
+    X_orig = dm.compile_design_matrix().copy()
+
+    w_true = np.array([1.5, -0.8])
+    y = X_orig @ w_true
+
+    # Scalar column index works and repeated z-scoring composes scaling accurately
+    dm.zscore_columns(0)
+    with pytest.warns(UserWarning, match="composing zstats"):
+        dm.zscore_columns([0, 1])
+
+    X_aug = np.column_stack([np.ones(n_bins), dm.X])
+    w_fit = np.linalg.lstsq(X_aug, y, rcond=None)[0][1:]
+    ws = dm.combine_weights(w_fit)
+    w_rec = np.array([ws["a"]["data"].item(), ws["b"]["data"].item()])
+    np.testing.assert_allclose(w_rec, w_true, atol=1e-10)
 
 
 # ---------------------------------------------------------------------------

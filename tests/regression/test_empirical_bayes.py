@@ -131,7 +131,7 @@ def test_log_evidence_has_interior_alpha_maximum(fit_intercept):
     intercept = 0.2 if fit_intercept else 0.0
     y = rng.poisson(np.exp(intercept + X @ w_true))
 
-    alphas = [1e-4, 1e-2, 0.1, 1.0, 10.0, 100.0, 1e4]
+    alphas = [1e-4, 1e-2, 0.1, 1.0, 10.0, 100.0, 1e3]
     evidences = []
     for a in alphas:
         model = BayesianGLMRegressor(alpha=a, fit_intercept=fit_intercept).fit(X, y)

@@ -92,6 +92,16 @@ def test_fit_handles_large_counts_and_all_zeros():
     assert np.all(np.isfinite(m_zero.coef_))
     assert np.isfinite(m_zero.intercept_)
 
+    # Initial weights with finite f0 and g0 but overflowing Hessian H0 must also trigger fallback
+    X_hess = np.full((10, 1), 1e3)
+    y_hess = np.ones(10)
+    Cinv_hess = ridge_Cinv(1.0, 1)
+    with pytest.warns(UserWarning, match="falling back to safe zero initialization"):
+        w_hess, _, _ = get_posterior_weights(
+            X_hess, y_hess, Cinv_hess, initialize=lambda *a, **kw: np.array([0.7])
+        )
+    assert np.all(np.isfinite(w_hess))
+
 
 def test_score_is_predictive_log_likelihood_and_log_evidence_stored():
     """score(X, y) returns predictive Poisson log-likelihood; log_evidence_ matches training evidence."""

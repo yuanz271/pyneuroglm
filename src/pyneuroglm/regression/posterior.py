@@ -265,9 +265,10 @@ def get_posterior_weights(
         # when linear least squares is used on large Poisson counts)
         f0 = obj.function(w0, *args)
         g0 = obj.gradient(w0, *args)
-        if not np.isfinite(f0) or not np.all(np.isfinite(g0)):
+        h0 = obj.hessian(w0, *args)
+        if not np.isfinite(f0) or not np.all(np.isfinite(g0)) or not np.all(np.isfinite(h0)):
             warnings.warn(
-                "Initial weights produced non-finite objective or gradient; "
+                "Initial weights produced non-finite objective, gradient, or Hessian; "
                 "falling back to safe zero initialization."
             )
             fallback_nlin = np.log if dist == "poisson" else None
