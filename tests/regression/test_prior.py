@@ -83,3 +83,11 @@ def test_gaussian_prior_tiny_alpha_continuity():
     # Zero precision matrix adds 0.0 log-determinant
     P_zero, _, _ = gaussian_zero_mean_inv(w, np.zeros((5, 5)))
     assert P_zero == 0.0
+
+
+def test_gaussian_prior_rejects_asymmetric_cinv():
+    """gaussian_zero_mean_inv must reject non-symmetric precision matrices."""
+    w = np.array([1.0, 2.0])
+    Cinv_asym = np.array([[2.0, 1.0], [0.0, 2.0]])
+    with pytest.raises(ValueError, match="symmetric"):
+        gaussian_zero_mean_inv(w, Cinv_asym)

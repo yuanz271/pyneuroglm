@@ -81,17 +81,23 @@ def get_posterior_function(dist) -> Callable:
 
 
 def initialize_lstsq(X, y, Cinv, cvfolds=None):
-    """
-    Initialize weights using regularized least squares.
+    r"""
+    Initialize weights using regularized least squares via stacked QR/SVD.
+
+    Solves :math:`\min_w \|Xw - y\|_2^2 + w^\top C^{-1} w` by factoring the
+    symmetric positive semidefinite precision matrix :math:`C^{-1} = R^\top R`
+    and solving the augmented linear least-squares system rather than forming
+    normal equations :math:`X^\top X + C^{-1}`, avoiding squaring the condition
+    number of :math:`X`.
 
     Parameters
     ----------
-    X : array-like
+    X : array-like of shape (n_samples, n_features)
         Design matrix.
-    y : array-like
+    y : array-like of shape (n_samples,)
         Response vector.
-    Cinv : array-like
-        Inverse covariance matrix for the prior.
+    Cinv : array-like of shape (n_features, n_features)
+        Symmetric positive semidefinite inverse covariance matrix for the prior.
     cvfolds : any, optional
         Cross-validation folds (not implemented).
 
@@ -104,10 +110,44 @@ def initialize_lstsq(X, y, Cinv, cvfolds=None):
     ------
     NotImplementedError
         If cross-validation is requested.
+    ValueError
+        If `Cinv` has incompatible shape, is not symmetric, or is not positive
+        semidefinite.
     """
     if cvfolds is not None:
         raise NotImplementedError
-    return np.linalg.lstsq(X.T @ X + Cinv, X.T @ y)[0]
+
+    X = np.asarray(X, dtype=float)
+    y = np.asarray(y, dtype=float)
+    Cinv = np.asarray(Cinv, dtype=float)
+
+    if Cinv.ndim != 2 or Cinv.shape[0] != Cinv.shape[1] or Cinv.shape[0] != X.shape[1]:
+        raise ValueError(
+            f"Cinv must be square matching X.shape[1]={X.shape[1]}, got {Cinv.shape}."
+        )
+    if Cinv.shape[0] > 0 and not np.allclose(Cinv, Cinv.T, rtol=1e-8, atol=1e-10):
+        raise ValueError("Precision matrix Cinv must be symmetric.")
+
+    if Cinv.shape[0] == 0:
+        return np.linalg.lstsq(X, y, rcond=None)[0]
+
+    Cinv_sym = 0.5 * (Cinv + Cinv.T)
+    eigvals, eigvecs = np.linalg.eigh(Cinv_sym)
+    scale = float(np.max(np.abs(eigvals)))
+    tol = max(Cinv_sym.shape) * np.finfo(float).eps * scale
+    if np.any(eigvals < -tol):
+        raise ValueError("Precision matrix Cinv must be positive semidefinite.")
+
+    pos = eigvals > tol
+    if np.any(pos):
+        R = np.sqrt(eigvals[pos])[:, None] * eigvecs[:, pos].T
+        A = np.vstack([X, R])
+        b = np.concatenate([y, np.zeros((R.shape[0],) + y.shape[1:], dtype=float)], axis=0)
+    else:
+        A = X
+        b = y
+
+    return np.linalg.lstsq(A, b, rcond=None)[0]
 
 
 def initialize_zero(X, y, Cinv, cvfolds=None, bias=True, nlin=None):

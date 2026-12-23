@@ -100,8 +100,8 @@ def gaussian_zero_mean_inv(w, Cinv, include_logdet=True):
     Raises
     ------
     ValueError
-        If `Cinv` is not square, does not match `len(w)`, or has negative
-        eigenvalues when ``include_logdet=True``.
+        If `Cinv` is not square, is not symmetric, does not match `len(w)`, or
+        has negative eigenvalues when ``include_logdet=True``.
     """
     w = np.asarray(w, dtype=float)
     Cinv = np.asarray(Cinv, dtype=float)
@@ -110,16 +110,18 @@ def gaussian_zero_mean_inv(w, Cinv, include_logdet=True):
             "Unmatched size of weights and precision matrix: "
             f"len(w)={len(w)}, Cinv.shape={Cinv.shape}."
         )
+    if Cinv.shape[0] > 0 and not np.allclose(Cinv, Cinv.T, rtol=1e-8, atol=1e-10):
+        raise ValueError("Precision matrix Cinv must be symmetric.")
 
-    ddP = -Cinv
+    Cinv_sym = 0.5 * (Cinv + Cinv.T)
+    ddP = -Cinv_sym
     dP = ddP @ w
     P = 0.5 * float(np.inner(w, dP))
 
-    if include_logdet and Cinv.shape[0] > 0:
-        Cinv_sym = 0.5 * (Cinv + Cinv.T)
+    if include_logdet and Cinv_sym.shape[0] > 0:
         eigvals = np.linalg.eigvalsh(Cinv_sym)
         scale = float(np.max(np.abs(eigvals)))
-        tol = max(Cinv.shape) * np.finfo(float).eps * scale
+        tol = max(Cinv_sym.shape) * np.finfo(float).eps * scale
         if np.any(eigvals < -tol):
             raise ValueError("Precision matrix Cinv must be positive semidefinite.")
         pos = eigvals[eigvals > tol]
