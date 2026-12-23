@@ -80,10 +80,13 @@ def test_initialize_lstsq_handles_ill_conditioned_design_matrix():
     X = np.array([[1.0, 1.0], [eps, 0.0], [0.0, eps]])
     w_true = np.array([1.0, 2.0])
     y = X @ w_true
-    Cinv = np.zeros((2, 2))
 
-    w_est = initialize_lstsq(X, y, Cinv)
+    w_est = initialize_lstsq(X, y, np.zeros((2, 2)))
     assert np.allclose(w_est, w_true, rtol=1e-6, atol=1e-6)
+
+    # Weak nonzero PSD prior exercises the stacked [X; R] path under ill-conditioning
+    w_est_reg = initialize_lstsq(X, y, np.diag([0.0, 1e-24]))
+    assert np.allclose(w_est_reg, w_true, rtol=1e-6, atol=1e-6)
 
 
 def test_initialize_lstsq_matches_normal_equations_for_psd_prior():
