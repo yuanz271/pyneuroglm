@@ -5,6 +5,17 @@ All notable changes to `pyneuroglm` are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-12-23
+
+### Changed
+- **Documentation:** Upgraded `docs/MATLAB_DIFFERENCES.md` into a full MATLAB `neuroGLM` parity reference (symbol map, verified numerical tolerances, intentional differences, feature coverage matrix, and roadmap) and linked it from `README.md`.
+
+### Fixed
+- **Least-squares initialization conditioning (`regression/posterior.py`):** Replaced normal equations `(X.T @ X + Cinv) \ (X.T @ y)` in `initialize_lstsq` with an augmented QR/SVD solve via `Cinv = R.T @ R` (`eigh` over strictly positive eigenvalues), avoiding squaring $\kappa(X)$ and validating that `Cinv` is square, symmetric, and positive semidefinite.
+- **Symmetric precision enforcement (`regression/prior.py`):** Validated symmetry of `Cinv` in `gaussian_zero_mean_inv` (`rtol=1e-8, atol=1e-10`) and used `0.5 * (Cinv + Cinv.T)` consistently across `P`, `dP`, `ddP`, and `eigvalsh`.
+- **Basis domain validation (`basis.py`):** Validated `n_bases >= 1` and `duration > 0` in `make_smooth_temporal_basis`, and `end_points_in_ms[0] + nl_offset_in_ms > 0` in `make_nonlinear_raised_cos` so invalid log arguments raise `ValueError` instead of producing `NaN`.
+- **Experiment & trial validation (`experiment.py`):** Validated `binsize > 0` in `Experiment.__post_init__`, replaced `assert` checks in `binfun` and `add_trial` with explicit `ValueError`s, and guarded timing-bound checks so empty timing arrays (`np.array([])`) are accepted cleanly.
+
 ## [0.2.0] - 2026-12-14
 
 ### Added
@@ -44,5 +55,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Bayesian Poisson GLM regression (`regression/`) with Gaussian/ridge priors, Laplace posterior uncertainty, Empirical Bayes log-evidence, and `BayesianGLMRegressor` scikit-learn interface.
   - Tutorial documentation (`tutorial.md`) and example notebook (`example/tutorial.ipynb`).
 
+[0.2.1]: https://github.com/yuanz271/pyneuroglm/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/yuanz271/pyneuroglm/compare/v0.0.1...v0.2.0
 [0.0.1]: https://github.com/yuanz271/pyneuroglm/releases/tag/v0.0.1

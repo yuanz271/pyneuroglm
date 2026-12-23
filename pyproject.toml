@@ -1,6 +1,6 @@
 [project]
 name = "pyneuroglm"
-version = "0.2.0"
+version = "0.2.1"
 description = "A Python port of neuroGLM"
 readme = "README.md"
 authors = [

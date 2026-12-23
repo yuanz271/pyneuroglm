@@ -1,7 +1,7 @@
 # PROJECT KNOWLEDGE BASE
 
-**Updated:** 2026-12-14
-**Version:** 0.2.0
+**Updated:** 2026-12-23
+**Version:** 0.2.1
 **Branch:** main
 
 ## OVERVIEW
