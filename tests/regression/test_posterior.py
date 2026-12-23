@@ -6,8 +6,9 @@ import pytest
 from pyneuroglm.regression.posterior import (
     _newton_cholesky,
     get_posterior_weights,
-    poisson as poisson_posterior,
+    initialize_lstsq,
 )
+from pyneuroglm.regression.posterior import poisson as poisson_posterior
 from pyneuroglm.regression.prior import none_Cinv, ridge_Cinv
 
 
@@ -71,3 +72,47 @@ def test_newton_cholesky_steepest_descent_fallback_does_not_falsely_converge():
     _, _, converged = _newton_cholesky(bad_hessian_obj, np.zeros(1), gtol=1e-6)
 
     assert not converged
+
+
+def test_initialize_lstsq_handles_ill_conditioned_design_matrix():
+    """Stacked QR/SVD avoids squaring cond(X) on a Lauchli-like design matrix."""
+    eps = 1e-8  # eps^2 = 1e-16 < float64 machine epsilon, so X.T @ X loses rank
+    X = np.array([[1.0, 1.0], [eps, 0.0], [0.0, eps]])
+    w_true = np.array([1.0, 2.0])
+    y = X @ w_true
+
+    w_est = initialize_lstsq(X, y, np.zeros((2, 2)))
+    assert np.allclose(w_est, w_true, rtol=1e-6, atol=1e-6)
+
+    # Weak nonzero PSD prior exercises the stacked [X; R] path under ill-conditioning
+    w_est_reg = initialize_lstsq(X, y, np.diag([0.0, 1e-24]))
+    assert np.allclose(w_est_reg, w_true, rtol=1e-6, atol=1e-6)
+
+
+def test_initialize_lstsq_matches_normal_equations_for_psd_prior():
+    """Stacked QR/SVD matches normal equations for general symmetric PSD Cinv."""
+    rng = np.random.default_rng(42)
+    X = np.column_stack([np.ones(80), rng.standard_normal((80, 4))])
+    y = rng.standard_normal(80)
+
+    # Rank-deficient non-diagonal symmetric PSD prior (unpenalized intercept at index 0)
+    A = rng.standard_normal((3, 4))
+    Cinv = np.zeros((5, 5))
+    Cinv[1:, 1:] = A.T @ A
+
+    w_qr = initialize_lstsq(X, y, Cinv)
+    w_ne = np.linalg.solve(X.T @ X + Cinv, X.T @ y)
+    assert np.allclose(w_qr, w_ne, rtol=1e-12, atol=1e-12)
+
+
+def test_initialize_lstsq_validates_cinv():
+    """initialize_lstsq rejects wrong-shape, asymmetric, or indefinite Cinv."""
+    X = np.ones((10, 2))
+    y = np.ones(10)
+
+    with pytest.raises(ValueError, match="square matching"):
+        initialize_lstsq(X, y, np.eye(3))
+    with pytest.raises(ValueError, match="symmetric"):
+        initialize_lstsq(X, y, np.array([[1.0, 0.5], [0.0, 1.0]]))
+    with pytest.raises(ValueError, match="positive semidefinite"):
+        initialize_lstsq(X, y, np.diag([1.0, -0.5]))

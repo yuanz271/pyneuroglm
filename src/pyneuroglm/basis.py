@@ -76,8 +76,8 @@ def make_smooth_temporal_basis(
     Raises
     ------
     ValueError
-        If `shape` is not recognized, or if ``shape == 'boxcar'`` and
-        ``n_bases > n_bins``.
+        If `shape` is not recognized, if `n_bases < 1` or `duration <= 0`, or
+        if ``shape == 'boxcar'`` and ``n_bases > n_bins``.
 
     Notes
     -----
@@ -85,6 +85,10 @@ def make_smooth_temporal_basis(
     coordinates ``0, 1, ..., n_bins - 1`` while `basis.centers` stores center
     locations on the 1-indexed lattice ``1, ..., n_bins``.
     """
+    if n_bases < 1:
+        raise ValueError(f"n_bases must be at least 1, got {n_bases}")
+    if duration <= 0:
+        raise ValueError(f"duration must be greater than 0, got {duration}")
 
     def rcos(x, period):
         """
@@ -356,8 +360,9 @@ def make_nonlinear_raised_cos(n_bases, binsize_in_ms, end_points_in_ms, nl_offse
     Raises
     ------
     ValueError
-        If `nl_offset_in_ms <= 0`, `binsize_in_ms <= 0`, `n_bases < 2`, or
-        `end_points_in_ms[1] <= end_points_in_ms[0]`.
+        If `nl_offset_in_ms <= 0`, `binsize_in_ms <= 0`, `n_bases < 2`,
+        `end_points_in_ms[1] <= end_points_in_ms[0]`, or
+        `end_points_in_ms[0] + nl_offset_in_ms <= 0`.
     """
     if nl_offset_in_ms <= 0:
         raise ValueError("nl_offset must be greater than 0")
@@ -405,6 +410,11 @@ def make_nonlinear_raised_cos(n_bases, binsize_in_ms, end_points_in_ms, nl_offse
         raise ValueError(
             "end_points_in_ms must be a 2-element sequence with "
             "end_points_in_ms[1] > end_points_in_ms[0]"
+        )
+    if end_points_in_ms[0] + nl_offset_in_ms <= 0:
+        raise ValueError(
+            "end_points_in_ms[0] + nl_offset_in_ms must be greater than 0 "
+            f"(got {end_points_in_ms[0]} + {nl_offset_in_ms})"
         )
     y_range = nlin(end_points_in_ms + nl_offset_in_ms)
 

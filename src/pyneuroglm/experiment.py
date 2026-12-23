@@ -90,13 +90,15 @@ class Experiment:
 
     def __post_init__(self):
         """
-        Set the time_unit_to_ms_ratio based on the time_unit.
+        Validate `binsize` and set `time_unit_to_ms_ratio` from `time_unit`.
 
         Raises
         ------
         ValueError
-            If the time unit is not recognized.
+            If `binsize <= 0` or `time_unit` is not recognized.
         """
+        if self.binsize <= 0:
+            raise ValueError(f"binsize must be greater than 0, got {self.binsize}")
         match self.time_unit:
             case "ms":
                 self.time_unit_to_ms_ratio = 1
@@ -123,11 +125,12 @@ class Experiment:
 
         Raises
         ------
-        AssertionError
+        ValueError
             If any event time is negative.
         """
         t = np.asarray(t)
-        assert np.all(t >= 0)
+        if np.any(t < 0):
+            raise ValueError("Event times must be non-negative.")
 
         idx = t / self.binsize
         idx = np.maximum(np.ceil(idx), 1)
@@ -233,9 +236,7 @@ class Experiment:
         Raises
         ------
         ValueError
-            If a variable in the trial is not registered.
-        AssertionError
-            If variable data does not match expected shape/type.
+            If a variable in the trial is not registered or fails shape/bounds validation.
         """
         for label, v in trial.variables:
             if label not in self.variables:
@@ -243,10 +244,19 @@ class Experiment:
 
             match self.variables[label].type:
                 case VariableType.CONTINUOUS:
-                    assert self.binfun(trial.duration, True) == v.shape[0]
+                    expected_bins = self.binfun(trial.duration, True)
+                    if v.shape[0] != expected_bins:
+                        raise ValueError(
+                            f"Continuous variable '{label}' has {v.shape[0]} rows, "
+                            f"expected {expected_bins}."
+                        )
                 case VariableType.TIMING:
-                    if np.ndim(v) > 0:
-                        assert min(v) >= 0.0 and max(v) < trial.duration
+                    v_arr = np.asarray(v)
+                    if v_arr.ndim > 0 and v_arr.size > 0:
+                        if np.min(v_arr) < 0.0 or np.max(v_arr) >= trial.duration:
+                            raise ValueError(
+                                f"Timing variable '{label}' must lie within [0, {trial.duration})."
+                            )
 
         self.trials[trial.tid] = trial
 
